@@ -24,8 +24,20 @@ pub fn init(cx: &mut App) {
     cx.set_global(LauncherWindow::default());
 }
 
+// The compositor can close the surface behind our back (lock, output off).
+// A dead handle left in the global turns every later toggle into a no-op.
+fn live_handle(cx: &mut App) -> Option<WindowHandle<Root>> {
+    let handle = cx.global::<LauncherWindow>().handle?;
+    if handle.update(cx, |_, _, _| ()).is_ok() {
+        Some(handle)
+    } else {
+        cx.global_mut::<LauncherWindow>().handle = None;
+        None
+    }
+}
+
 pub fn toggle(cx: &mut App) {
-    if cx.global::<LauncherWindow>().handle.is_some() {
+    if live_handle(cx).is_some() {
         close(cx);
     } else {
         show(cx);
@@ -34,7 +46,7 @@ pub fn toggle(cx: &mut App) {
 
 pub fn show(cx: &mut App) {
     cx.defer(|cx| {
-        if cx.global::<LauncherWindow>().handle.is_some() {
+        if live_handle(cx).is_some() {
             return;
         }
         cx.set_global(ThemeManager::load_current());

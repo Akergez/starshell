@@ -41,7 +41,7 @@ impl Placement {
 #[derive(Default)]
 pub struct Shell {
     bars: Vec<(DisplayId, WindowHandle<Bar>)>,
-    dead_displays: Vec<DisplayId>,
+    bar_failures: Vec<(DisplayId, std::time::Instant)>,
     overlay: Option<WindowHandle<Overlay>>,
     overlay_display: Option<DisplayId>,
     overlay_sizes: Vec<(Option<DisplayId>, gpui::Size<Pixels>)>,
@@ -49,6 +49,8 @@ pub struct Shell {
 }
 
 impl Global for Shell {}
+
+const BAR_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Shell {
     pub fn init(cx: &mut App) {
@@ -204,23 +206,39 @@ impl Shell {
 
     fn sync_bars(cx: &mut App) {
         let bars = std::mem::take(&mut cx.global_mut::<Shell>().bars);
-        let (mut alive, closed): (Vec<_>, Vec<_>) = bars
+        let (mut alive, _closed): (Vec<_>, Vec<_>) = bars
             .into_iter()
             .partition(|(_, handle)| handle.read(cx).is_ok());
+        // A window the compositor closed (lock, output power off) must not
+        // leave the surface state behind: it would block applets and polkit.
+        let overlay_dead = cx
+            .global::<Shell>()
+            .overlay
+            .is_some_and(|handle| handle.read(cx).is_err());
+        if overlay_dead {
+            services::log_info!("Shell", "Overlay window was closed by the compositor");
+            let shell = cx.global_mut::<Shell>();
+            shell.overlay = None;
+            shell.overlay_display = None;
+            shell.surface = None;
+        }
+        // Display ids are Wayland object ids and get reused, so a display that
+        // lost its bar is retried instead of being blacklisted forever.
+        let displays: Vec<DisplayId> = cx.displays().iter().map(|display| display.id()).collect();
+        let now = std::time::Instant::now();
         cx.global_mut::<Shell>()
-            .dead_displays
-            .extend(closed.into_iter().map(|(display, _)| display));
-        let dead = &cx.global::<Shell>().dead_displays;
-        let missing: Vec<DisplayId> = cx
-            .displays()
-            .iter()
-            .map(|display| display.id())
-            .filter(|id| !dead.contains(id))
+            .bar_failures
+            .retain(|(id, at)| displays.contains(id) && now.duration_since(*at) < BAR_RETRY_AFTER);
+        let failures = cx.global::<Shell>().bar_failures.clone();
+        let missing: Vec<DisplayId> = displays
+            .into_iter()
             .filter(|id| alive.iter().all(|(display, _)| display != id))
+            .filter(|id| failures.iter().all(|(failed, _)| failed != id))
             .collect();
         for display in missing {
-            if let Some(handle) = Self::open_bar(display, cx) {
-                alive.push((display, handle));
+            match Self::open_bar(display, cx) {
+                Some(handle) => alive.push((display, handle)),
+                None => cx.global_mut::<Shell>().bar_failures.push((display, now)),
             }
         }
         cx.global_mut::<Shell>().bars = alive;

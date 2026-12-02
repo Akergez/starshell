@@ -45,6 +45,10 @@ impl SettingsAnimator {
         self.close_start.is_some()
     }
 
+    pub fn close_duration(&self) -> Duration {
+        self.duration.mul_f32(0.6).max(Duration::from_millis(50))
+    }
+
     pub fn cancel_close(&mut self) {
         if self.close_start.take().is_some() {
             self.offset_y = 0.0;
@@ -68,7 +72,7 @@ impl SettingsAnimator {
         let mut closed = false;
 
         if let Some(close_start) = self.close_start {
-            let close_duration = self.duration.mul_f32(0.6).max(Duration::from_millis(50));
+            let close_duration = self.close_duration();
             let elapsed = now.saturating_duration_since(close_start).as_secs_f32();
             let total = close_duration.as_secs_f32();
             if elapsed >= total {

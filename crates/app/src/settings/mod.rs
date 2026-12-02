@@ -111,6 +111,20 @@ impl Settings {
         }
         self.animator.request_close();
         self.ensure_frame(cx);
+        // Frame callbacks can stop for good (output off, surface hidden), and
+        // then the on_next_frame removal never runs. A closing window must
+        // always go away, otherwise every later open finds a dead card.
+        let handle = self.handle;
+        let deadline = self.animator.close_duration() + Duration::from_millis(250);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(deadline).await;
+            let _ = this.update(cx, |this: &mut Self, cx| {
+                if this.animator.is_closing() {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 

@@ -113,8 +113,11 @@ impl LockScreen {
         });
 
         cx.spawn(async move |this, cx| {
+            // pam_unix alone can delay a few seconds, and faillock more; a
+            // short cap turns a correct password into a failure. The cap only
+            // exists so a hung PAM stack cannot freeze input forever.
             let mut is_valid = false;
-            for _ in 0..100 {
+            for _ in 0..600 {
                 if let Ok(res) = rx.try_recv() {
                     is_valid = res;
                     break;

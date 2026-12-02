@@ -113,7 +113,7 @@ fn watch_displays(cx: &mut App) {
             let locked = cx.update(|cx| {
                 let locked = cx.global::<Surfaces>().locked;
                 if locked {
-                    cover_new_displays(cx);
+                    reconcile(cx);
                 }
                 locked
             });
@@ -123,6 +123,25 @@ fn watch_displays(cx: &mut App) {
         }
     })
     .detach();
+}
+
+// A lock surface can die while the session stays locked (output replug,
+// compositor restart of outputs). The compositor then shows its own blank
+// fill and swallows input, so the surface must come back on its own.
+fn reconcile(cx: &mut App) {
+    let windows = std::mem::take(&mut cx.global_mut::<Surfaces>().windows);
+    let (alive, dead): (Vec<_>, Vec<_>) = windows
+        .into_iter()
+        .partition(|(_, handle)| handle.read(cx).is_ok());
+    if !dead.is_empty() {
+        services::log_error!(
+            "Lock",
+            "A lock surface died on {} display(s), covering them again",
+            dead.len()
+        );
+    }
+    cx.global_mut::<Surfaces>().windows = alive;
+    cover_new_displays(cx);
 }
 
 fn window_options(display: &dyn PlatformDisplay) -> WindowOptions {
