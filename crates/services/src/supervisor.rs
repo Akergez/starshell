@@ -9,8 +9,8 @@ const MAX_QUICK_CRASHES: u32 = 5;
 // A shell daemon that dies leaves the session without a bar or, worse, locked
 // with nothing to type the password into, so the daemon is restarted until it
 // exits cleanly or the compositor is gone.
-pub fn supervise_daemon(supervised_env: &str) -> std::io::Result<()> {
-    crate::init_logger();
+pub fn supervise_daemon(supervised_env: &str, log_name: &str) -> std::io::Result<()> {
+    crate::init_logger_named(log_name);
     crate::install_panic_hook();
     let program = std::env::args_os()
         .next()

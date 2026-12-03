@@ -6,11 +6,15 @@ use std::sync::Mutex;
 static LOG_FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
 
 pub fn init_logger() {
+    init_logger_named("starshell");
+}
+
+pub fn init_logger_named(name: &str) {
     let log_dir = dirs::data_local_dir()
         .map(|p| p.join("starshell"))
         .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
     let _ = std::fs::create_dir_all(&log_dir);
-    let file_path = log_dir.join("starshell.log");
+    let file_path = log_dir.join(format!("{name}.log"));
 
     match OpenOptions::new()
         .create(true)

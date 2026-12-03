@@ -13,7 +13,7 @@ const SUPERVISED_ENV: &str = "STARSHELL_LOCK_SUPERVISED";
 
 fn main() -> std::io::Result<()> {
     if std::env::args().len() == 1 && std::env::var_os(SUPERVISED_ENV).is_none() {
-        return services::supervise_daemon(SUPERVISED_ENV);
+        return services::supervise_daemon(SUPERVISED_ENV, "starshell-lock");
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -25,7 +25,7 @@ fn main() -> std::io::Result<()> {
 
 fn run() {
     services::init_tokio_handle(tokio::runtime::Handle::current());
-    services::init_logger();
+    services::init_logger_named("starshell-lock");
     services::install_panic_hook();
     services::log_info!(
         "Lock",

@@ -50,7 +50,7 @@ pub use launcher::{
     Application, ContextOption, IconSource, LauncherService, PopEvent, PopLauncher, PopRequest,
     PopResponse, SearchResult, description_line,
 };
-pub use logger::{init_logger, install_panic_hook};
+pub use logger::{init_logger, init_logger_named, install_panic_hook};
 pub use lyrics::{LyricLine, LyricsService, TrackLyrics};
 pub use mpris::{MediaTrack, MprisService, PositionWatch};
 pub use notifications::{NotificationItem, NotificationStore, start_notification_server};
