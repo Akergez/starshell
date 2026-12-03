@@ -33,6 +33,8 @@ fn run_application() {
     }
 
     services::init_logger();
+    services::install_panic_hook();
+    services::log_info!("Shell", "starshell {} starting", env!("CARGO_PKG_VERSION"));
 
     let args: Vec<String> = std::env::args().collect();
     let cmd_arg = if args.len() > 1 {

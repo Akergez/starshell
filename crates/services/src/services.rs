@@ -19,6 +19,7 @@ pub mod polkit;
 pub mod power;
 pub mod record;
 pub mod shelf;
+pub mod supervisor;
 pub mod system;
 pub mod tray;
 pub mod wallpaper;
@@ -30,6 +31,7 @@ pub use network::{
     VpnStatus, WifiAccessPoint,
 };
 pub use shelf::{ShelfItem, ShelfService};
+pub use supervisor::supervise_daemon;
 
 pub use app_state::AppState;
 pub use clipboard::{ClipboardItem, ClipboardService, Snippet};
@@ -48,7 +50,7 @@ pub use launcher::{
     Application, ContextOption, IconSource, LauncherService, PopEvent, PopLauncher, PopRequest,
     PopResponse, SearchResult, description_line,
 };
-pub use logger::init_logger;
+pub use logger::{init_logger, install_panic_hook};
 pub use lyrics::{LyricLine, LyricsService, TrackLyrics};
 pub use mpris::{MediaTrack, MprisService, PositionWatch};
 pub use notifications::{NotificationItem, NotificationStore, start_notification_server};

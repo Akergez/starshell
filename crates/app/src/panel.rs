@@ -1,3 +1,7 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use gpui::{
     AppContext, LinuxWindowBackground, WindowBounds, WindowHandle, WindowKind, WindowOptions,
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
@@ -6,6 +10,10 @@ use gpui::{
 use ui::theme::Theme;
 
 use crate::settings::Settings;
+
+// A window whose surface never presents a frame stays invisible while still
+// counting as open, so it is closed and the next request opens a fresh one.
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct SettingsPanel;
 
@@ -65,7 +73,26 @@ impl SettingsPanel {
             window.set_rem_size(cx.global::<Theme>().font_size());
             cx.new(|cx| Settings::new(window, cx))
         }) {
-            Ok(w) => Some(w),
+            Ok(w) => {
+                services::log_info!("Shell", "Settings window opened");
+                let presented = Arc::new(AtomicBool::new(false));
+                let frame_seen = presented.clone();
+                let _ = w.update(cx, |_, window, _| {
+                    window.on_next_frame(move |_, _| frame_seen.store(true, Ordering::Relaxed));
+                });
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(FIRST_FRAME_TIMEOUT).await;
+                    if !presented.load(Ordering::Relaxed) {
+                        services::log_error!(
+                            "Shell",
+                            "Settings window never presented a frame, closing it"
+                        );
+                        let _ = w.update(cx, |_, window, _| window.remove_window());
+                    }
+                })
+                .detach();
+                Some(w)
+            }
             Err(err) => {
                 services::log_error!("Shell", "Failed to open settings window: {err}");
                 None

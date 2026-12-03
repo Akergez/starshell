@@ -7,8 +7,12 @@ use gpui_platform::application;
 use services::IpcCommand;
 
 const SOCKET_NAME: &str = "starshell-launcher";
+const SUPERVISED_ENV: &str = "STARSHELL_LAUNCHER_SUPERVISED";
 
 fn main() -> std::io::Result<()> {
+    if std::env::args().len() == 1 && std::env::var_os(SUPERVISED_ENV).is_none() {
+        return services::supervise_daemon(SUPERVISED_ENV);
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -20,6 +24,12 @@ fn main() -> std::io::Result<()> {
 fn run() {
     services::init_tokio_handle(tokio::runtime::Handle::current());
     services::init_logger();
+    services::install_panic_hook();
+    services::log_info!(
+        "Launcher",
+        "starshell-launcher {} starting",
+        env!("CARGO_PKG_VERSION")
+    );
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = match args.first().map(String::as_str) {

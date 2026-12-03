@@ -45,6 +45,14 @@ pub fn log(level: &str, target: &str, msg: &str) {
     }
 }
 
+// A daemon that dies silently looks exactly like a wedged one; make sure a
+// panic always reaches the log file before the process goes down.
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        log("ERROR", "PANIC", &info.to_string());
+    }));
+}
+
 #[macro_export]
 macro_rules! log_info {
     ($target:expr, $($arg:tt)*) => {

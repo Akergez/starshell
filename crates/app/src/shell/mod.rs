@@ -237,7 +237,10 @@ impl Shell {
             .collect();
         for display in missing {
             match Self::open_bar(display, cx) {
-                Some(handle) => alive.push((display, handle)),
+                Some(handle) => {
+                    services::log_info!("Shell", "Bar opened on display {display:?}");
+                    alive.push((display, handle));
+                }
                 None => cx.global_mut::<Shell>().bar_failures.push((display, now)),
             }
         }

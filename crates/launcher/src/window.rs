@@ -69,7 +69,10 @@ pub fn show(cx: &mut App) {
             cx.new(|cx| Root::new(launcher, window, cx))
         });
         match opened {
-            Ok(handle) => cx.global_mut::<LauncherWindow>().handle = Some(handle),
+            Ok(handle) => {
+                services::log_info!("Launcher", "Launcher window opened");
+                cx.global_mut::<LauncherWindow>().handle = Some(handle);
+            }
             Err(error) => services::log_error!("Launcher", "Failed to open the launcher: {error}"),
         }
     });
