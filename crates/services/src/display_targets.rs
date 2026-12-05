@@ -53,9 +53,15 @@ impl DisplayTarget {
     }
 }
 
+#[derive(Clone, Copy)]
+struct RejectedDisplay {
+    failed_at: Instant,
+    failures: u32,
+}
+
 #[derive(Default)]
 pub struct DisplayFailures {
-    rejected: HashMap<DisplayKey, HashMap<DisplayId, Instant>>,
+    rejected: HashMap<DisplayKey, HashMap<DisplayId, RejectedDisplay>>,
 }
 
 impl DisplayFailures {
@@ -79,10 +85,14 @@ impl DisplayFailures {
             .iter()
             .copied()
             .filter_map(|candidate| {
-                let failed_at = rejected?.get(&candidate.id)?;
-                (now.duration_since(*failed_at) >= retry_after).then_some((candidate, failed_at))
+                let failure = rejected?.get(&candidate.id)?;
+                let exponent = failure.failures.saturating_sub(1).min(6);
+                let delay = retry_after
+                    .saturating_mul(1 << exponent)
+                    .min(Duration::from_secs(60));
+                (now.duration_since(failure.failed_at) >= delay).then_some((candidate, *failure))
             })
-            .min_by_key(|(_, failed_at)| *failed_at)
+            .min_by_key(|(_, failure)| failure.failed_at)
             .map(|(candidate, _)| candidate)
     }
 
@@ -90,7 +100,15 @@ impl DisplayFailures {
         self.rejected
             .entry(key.clone())
             .or_default()
-            .insert(display, now);
+            .entry(display)
+            .and_modify(|failure| {
+                failure.failed_at = now;
+                failure.failures = failure.failures.saturating_add(1);
+            })
+            .or_insert(RejectedDisplay {
+                failed_at: now,
+                failures: 1,
+            });
     }
 
     pub fn record_presented(&mut self, key: &DisplayKey) {
@@ -271,6 +289,32 @@ mod tests {
         assert_eq!(
             candidate.map(|candidate| candidate.id()),
             Some(DisplayId::new(312))
+        );
+    }
+
+    #[test]
+    fn repeated_failures_increase_retry_delay() {
+        let target = target(&[display(312, Some("DP-1"))]);
+        let failed_at = Instant::now();
+        let retry_after = Duration::from_secs(5);
+        let mut failures = DisplayFailures::default();
+        failures.record_failure(target.key(), DisplayId::new(312), failed_at);
+        assert!(
+            failures
+                .candidate(&target, failed_at + retry_after, retry_after)
+                .is_some()
+        );
+        failures.record_failure(target.key(), DisplayId::new(312), failed_at + retry_after);
+
+        assert!(
+            failures
+                .candidate(&target, failed_at + retry_after * 2, retry_after)
+                .is_none()
+        );
+        assert!(
+            failures
+                .candidate(&target, failed_at + retry_after * 3, retry_after)
+                .is_some()
         );
     }
 

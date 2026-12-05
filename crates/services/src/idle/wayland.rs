@@ -60,6 +60,7 @@ struct IdleProbes {
     input: Option<ExtIdleNotificationV1>,
     ordinary_idle: bool,
     input_idle: bool,
+    settled_clear: Option<bool>,
     settle_at: Option<Instant>,
 }
 
@@ -102,17 +103,17 @@ impl IdleProbes {
         self.settle_at = Some(Instant::now() + PROBE_SETTLE);
     }
 
-    fn status(&self, supported: bool, now: Instant) -> CompositorIdle {
+    fn status(&mut self, supported: bool, now: Instant) -> CompositorIdle {
         if !supported {
             return CompositorIdle::Unavailable;
         }
-        if !self.input_idle || self.settle_at.is_some_and(|deadline| now < deadline) {
-            return CompositorIdle::Pending;
+        if self.input_idle && self.settle_at.is_none_or(|deadline| now >= deadline) {
+            self.settled_clear = Some(self.ordinary_idle);
         }
-        if self.ordinary_idle {
-            CompositorIdle::Clear
-        } else {
-            CompositorIdle::Inhibited
+        match self.settled_clear {
+            Some(true) => CompositorIdle::Clear,
+            Some(false) => CompositorIdle::Inhibited,
+            None => CompositorIdle::Pending,
         }
     }
 }
@@ -394,18 +395,30 @@ mod tests {
     }
 
     #[test]
-    fn compositor_probe_reports_only_settled_inhibition() {
+    fn compositor_probe_keeps_settled_inhibition_during_input() {
         let mut probes = IdleProbes::default();
         probes.record(true, true);
         let settled = Instant::now() + PROBE_SETTLE;
         assert_eq!(probes.status(true, settled), CompositorIdle::Inhibited);
         probes.record(true, false);
-        assert_eq!(probes.status(true, settled), CompositorIdle::Pending);
+        assert_eq!(probes.status(true, settled), CompositorIdle::Inhibited);
+    }
+
+    #[test]
+    fn compositor_probe_keeps_settled_clear_status_during_input() {
+        let mut probes = IdleProbes::default();
+        probes.record(true, true);
+        probes.record(false, true);
+        let settled = Instant::now() + PROBE_SETTLE;
+        assert_eq!(probes.status(true, settled), CompositorIdle::Clear);
+        probes.record(true, false);
+        probes.record(false, false);
+        assert_eq!(probes.status(true, settled), CompositorIdle::Clear);
     }
 
     #[test]
     fn reconnect_starts_without_an_observation_and_v1_is_unavailable() {
-        let probes = IdleProbes::default();
+        let mut probes = IdleProbes::default();
         assert_eq!(probes.status(true, Instant::now()), CompositorIdle::Pending);
         assert_eq!(
             probes.status(false, Instant::now()),

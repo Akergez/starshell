@@ -129,13 +129,30 @@ fn cover_new_displays(cx: &mut App) {
     let now = Instant::now();
     for target in services::display_targets(cx) {
         let surfaces = cx.global::<Surfaces>();
-        if surfaces
+        let selected = target.selected().id();
+        if let Some(index) = surfaces
             .windows
             .iter()
-            .any(|cover| cover.key == *target.key())
+            .position(|cover| cover.key == *target.key())
         {
-            continue;
+            if surfaces.windows[index].display == selected {
+                continue;
+            }
+            let cover = cx.global_mut::<Surfaces>().windows.remove(index);
+            services::log_info!(
+                "Lock",
+                "Moving lock surface from {:?} to {:?}",
+                cover.display,
+                selected
+            );
+            cx.global_mut::<Surfaces>()
+                .failures
+                .record_failure(&cover.key, cover.display, now);
+            let _ = cover
+                .handle
+                .update(cx, |_, window, _| window.remove_window());
         }
+        let surfaces = cx.global::<Surfaces>();
         let attempt = match surfaces.retries.get(target.key()) {
             Some(retry) if retry.not_before > now => continue,
             Some(retry) => retry.attempt,
@@ -171,6 +188,7 @@ fn cover_display(target: &DisplayTarget, candidate: DisplayCandidate, attempt: u
     });
     match opened {
         Ok(handle) => {
+            services::log_info!("Lock", "Lock surface opened on {display:?} for {key:?}");
             let surfaces = cx.global_mut::<Surfaces>();
             surfaces.retries.remove(&key);
             surfaces.windows.push(Cover {
