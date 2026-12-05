@@ -9,7 +9,7 @@ pub struct LockState {
     pub lyrics: LyricsService,
     pub power: PowerService,
     pub network: NetworkService,
-    _idle: IdleService,
+    pub idle: IdleService,
 }
 
 impl gpui::Global for LockState {}
@@ -20,7 +20,7 @@ impl LockState {
         let config = ConfigService::new();
         let mpris = MprisService::new(config.clone());
         Self {
-            _idle: IdleService::new(config.clone(), mpris.clone()),
+            idle: IdleService::new(config.clone(), mpris.clone()),
             lyrics: LyricsService::new(),
             power: PowerService::new(),
             network: NetworkService::new(),

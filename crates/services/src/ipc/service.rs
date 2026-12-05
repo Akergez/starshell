@@ -1,4 +1,5 @@
-use super::{IpcCommand, decode_command, encode_command, socket_path};
+use super::{IpcCommand, decode_command, encode_command, idle, socket_path};
+use crate::idle::{IdleHandle, IdleService};
 use std::collections::VecDeque;
 use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -174,23 +175,35 @@ impl IpcSubscriber {
     }
 
     pub fn start_listener(&mut self) {
+        self.start_listener_with(None);
+    }
+
+    fn start_listener_with(&mut self, idle: Option<IdleHandle>) {
         if let Some(listener) = self.listener.take() {
             let path_clone = self.socket_path.clone();
             crate::spawn_tokio(async move {
-                accept_loop(listener, path_clone).await;
+                accept_loop(listener, path_clone, idle).await;
             });
         }
     }
 
-    pub fn start(mut self) {
+    pub fn start(self) {
+        self.start_with(None);
+    }
+
+    pub fn start_with_idle(self, idle: &IdleService) {
+        self.start_with(Some(idle.handle.clone()));
+    }
+
+    fn start_with(mut self, idle: Option<IdleHandle>) {
         if let Some(cmd) = self.initial_command.take() {
             push_ipc_command(cmd);
         }
-        self.start_listener();
+        self.start_listener_with(idle);
     }
 }
 
-async fn accept_loop(listener: TokioUnixListener, socket_path: PathBuf) {
+async fn accept_loop(listener: TokioUnixListener, socket_path: PathBuf, idle: Option<IdleHandle>) {
     use std::sync::atomic::AtomicU64;
     static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -199,8 +212,9 @@ async fn accept_loop(listener: TokioUnixListener, socket_path: PathBuf) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
+                let idle = idle.clone();
                 crate::spawn_tokio(async move {
-                    handle_connection(stream, &REQUEST_COUNTER).await;
+                    handle_connection(stream, &REQUEST_COUNTER, idle).await;
                 });
             }
             Err(e) => {
@@ -211,10 +225,15 @@ async fn accept_loop(listener: TokioUnixListener, socket_path: PathBuf) {
     }
 }
 
-async fn handle_connection(stream: tokio::net::UnixStream, counter: &std::sync::atomic::AtomicU64) {
+async fn handle_connection(
+    stream: tokio::net::UnixStream,
+    counter: &std::sync::atomic::AtomicU64,
+    idle: Option<IdleHandle>,
+) {
     use tokio::io::{AsyncBufReadExt, BufReader};
 
-    let mut reader = BufReader::new(stream);
+    let (reader, writer) = stream.into_split();
+    let mut reader = BufReader::new(reader);
     let mut line = String::new();
 
     let read_result = tokio::time::timeout(
@@ -235,7 +254,11 @@ async fn handle_connection(stream: tokio::net::UnixStream, counter: &std::sync::
         }
     };
 
-    if let Some(command) = decode_command(&payload) {
+    if payload.trim_end() == idle::SUBSCRIBE {
+        if let Some(idle) = idle {
+            let _ = idle::serve(reader.lines(), writer, &idle).await;
+        }
+    } else if let Some(command) = decode_command(&payload) {
         let request_id = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         crate::log_info!(
             "IPC",

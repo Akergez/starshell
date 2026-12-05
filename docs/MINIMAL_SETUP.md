@@ -117,7 +117,17 @@ binds {
 }
 ```
 
-`starshell-lock` locks the screen after `idle_timeout` seconds of inactivity (`[lockscreen]` in the Starshell config), before the system goes to sleep and when logind asks to lock the session (`loginctl lock-session`). Do not run `swayidle` with a lock command as well, or two lock timers will race.
+`starshell-lock` uses independent idle timers in `[lockscreen]`. These are the defaults.
+
+```toml
+[lockscreen]
+lock_timeout = 65
+monitor_off_timeout = 60
+```
+
+Both values are in seconds. Use `0` to disable either timer. Monitor power off works on Niri. Existing `idle_timeout` values are read as the lock timeout. Both timers are available under **Settings → Lock Screen**. Run `starshell-lock reload-config` to apply manual edits to the running daemon.
+
+`starshell-lock` also locks before the system goes to sleep and when logind asks to lock the session (`loginctl lock-session`). Running a separate lock command from `swayidle` can cause the two lock timers to race.
 
 ## 5. Portals
 

@@ -161,13 +161,15 @@ impl RenderOnce for Tile {
                         .text_color(theme.text())
                         .child(self.title),
                 )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(TextSize::Small.pixels(theme.font_size))
-                        .text_color(theme.text_muted())
-                        .child(self.status),
-                ),
+                .when(!self.status.is_empty(), |column| {
+                    column.child(
+                        div()
+                            .truncate()
+                            .text_size(TextSize::Small.pixels(theme.font_size))
+                            .text_color(theme.text_muted())
+                            .child(self.status),
+                    )
+                }),
         )
         .when_some(body_action, |body, action| body.on_click(action));
 

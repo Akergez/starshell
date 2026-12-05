@@ -1,5 +1,5 @@
 use gpui::{AnyElement, Context, ElementId, IntoElement, ParentElement, Styled, Window, div};
-use services::AppState;
+use services::{AppState, IpcCommand, LockScreenConfig};
 use ui::theme::Theme;
 use ui::tokens::Spacing;
 
@@ -11,21 +11,64 @@ use crate::settings::Settings;
 
 pub struct LockScreenView;
 
+const MAX_TIMEOUT_SECS: f32 = 3600.0;
+const TIMEOUT_STEP_SECS: f32 = 5.0;
+
 impl LockScreenView {
     pub fn new() -> Self {
         Self
     }
+}
 
-    fn update_timeout(fraction: f32, cx: &mut Context<Settings>) {
-        let minutes = (fraction * 60.0).round().clamp(0.0, 60.0);
-        let seconds = (minutes * 60.0) as u64;
-        if cx.has_global::<AppState>() {
-            let _ = cx.global::<AppState>().config.update(|cfg| {
-                cfg.lockscreen.idle_timeout = seconds;
-            });
+fn timeout_row(
+    id: &'static str,
+    title: &str,
+    seconds: u64,
+    timeout: fn(&mut LockScreenConfig) -> &mut u64,
+    theme: &Theme,
+    cx: &Context<Settings>,
+) -> AnyElement {
+    let display = match (seconds / 60, seconds % 60) {
+        (0, 0) => String::from("Disabled"),
+        (0, seconds) => format!("{seconds} s"),
+        (minutes, 0) => format!("{minutes} min"),
+        (minutes, seconds) => format!("{minutes} min {seconds} s"),
+    };
+    let position = (seconds as f32 / MAX_TIMEOUT_SECS).min(1.0).sqrt();
+    let update = cx.listener(move |_, fraction: &f32, _, cx| {
+        let seconds = ((fraction.clamp(0.0, 1.0).powi(2) * MAX_TIMEOUT_SECS / TIMEOUT_STEP_SECS)
+            .round()
+            * TIMEOUT_STEP_SECS) as u64;
+        if !cx.has_global::<AppState>() {
+            return;
+        }
+        let config = &cx.global::<AppState>().config;
+        let mut current = config.get().lockscreen.clone();
+        if *timeout(&mut current) == seconds {
+            return;
+        }
+        match config.update(|cfg| *timeout(&mut cfg.lockscreen) = seconds) {
+            Ok(()) => {
+                services::spawn_blocking(|| {
+                    if let Err(error) =
+                        services::send_ipc_command("starshell-lock", &IpcCommand::ReloadConfig)
+                    {
+                        services::log_warn!("Settings", "Failed to notify starshell-lock: {error}");
+                    }
+                });
+            }
+            Err(error) => services::log_warn!("Settings", "Failed to save idle timeout: {error}"),
         }
         cx.notify();
-    }
+    });
+    slider_row(
+        ElementId::Name(id.into()),
+        title,
+        &display,
+        position,
+        theme,
+        move |fraction, window, cx| update(&fraction, window, cx),
+    )
 }
 
 impl Default for LockScreenView {
@@ -47,15 +90,6 @@ impl SettingsView for LockScreenView {
             Default::default()
         };
 
-        let idle_secs = config.lockscreen.idle_timeout;
-        let idle_mins = (idle_secs / 60) as f32;
-        let display_timeout = if idle_secs == 0 {
-            String::from("Disabled")
-        } else {
-            format!("{idle_mins:.0} min")
-        };
-        let timeout_pct = (idle_mins / 60.0).clamp(0.0, 1.0);
-
         let time_presets = [("%H:%M", "24h (14:30)"), ("%I:%M %p", "12h (02:30 PM)")];
 
         let date_presets = [
@@ -75,7 +109,7 @@ impl SettingsView for LockScreenView {
                 "lock.svg",
                 &String::from("Lock Screen"),
                 &String::from(
-                    "Configure auto-suspend, clock format, and authentication screen controls.",
+                    "Configure idle timers, clock format, and authentication screen controls.",
                 ),
                 &theme,
             ))
@@ -83,18 +117,22 @@ impl SettingsView for LockScreenView {
             .child(
                 card(&theme)
                     .child(heading(&String::from("General"), &theme))
-                    .child(slider_row(
-                        ElementId::Name("slider-idle-timeout".into()),
-                        &String::from("Idle Timeout"),
-                        &display_timeout,
-                        timeout_pct,
+                    .child(timeout_row(
+                        "slider-lock-timeout",
+                        "Lock After",
+                        config.lockscreen.lock_timeout,
+                        |lockscreen| &mut lockscreen.lock_timeout,
                         &theme,
-                        {
-                            let listener = cx.listener(|_, fraction: &f32, _, cx| {
-                                Self::update_timeout(*fraction, cx)
-                            });
-                            move |fraction, window, cx| listener(&fraction, window, cx)
-                        },
+                        cx,
+                    ))
+                    .child(row_divider(&theme))
+                    .child(timeout_row(
+                        "slider-monitor-off-timeout",
+                        "Turn Off Monitors After",
+                        config.lockscreen.monitor_off_timeout,
+                        |lockscreen| &mut lockscreen.monitor_off_timeout,
+                        &theme,
+                        cx,
                     ))
                     .child(row_divider(&theme))
                     .child(toggle_row(

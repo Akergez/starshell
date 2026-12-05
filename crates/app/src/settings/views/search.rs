@@ -194,7 +194,7 @@ const SEARCH_DEFINITIONS: &[SearchDefinition] = &[
     },
     SearchDefinition {
         id: "lock-idle-timeout",
-        title: "Idle Timeout",
+        title: "Lock After",
         description: "Lock the screen after a period of inactivity.",
         tab: SettingsTab::LockScreen,
         keywords: &[
@@ -205,6 +205,14 @@ const SEARCH_DEFINITIONS: &[SearchDefinition] = &[
             "inactivity",
             "time",
         ],
+        control: SearchControl::Navigate(SettingsTab::LockScreen),
+    },
+    SearchDefinition {
+        id: "monitor-off-timeout",
+        title: "Turn Off Monitors After",
+        description: "Turn off monitors after a period of inactivity on Niri.",
+        tab: SettingsTab::LockScreen,
+        keywords: &["idle", "timeout", "display", "screen", "dpms", "inactivity"],
         control: SearchControl::Navigate(SettingsTab::LockScreen),
     },
     SearchDefinition {

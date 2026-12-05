@@ -133,11 +133,15 @@ Top to bottom:
    weight) · "≈ 2h 10m left / until full" (Small, muted, truncated) · on the
    right icon-buttons: wallpapers (replaces the control center with the
    wallpaper applet at the same spot), settings (closes the overlay and opens
-   the settings window), and power, highlighted while open.
-   The power button expands, in place below the header, a row of actions:
-   Sleep, Reboot, Power off.
+   the settings window), and Power. The Power button is highlighted when it
+   expands the Sleep, Reboot, and Power off actions below the header.
 2. **Tile grid**, 2 columns, Medium gap, in this order:
-   Wi-Fi · Bluetooth / VPN · Performance / Microphone · Camera.
+   Wi-Fi · Bluetooth / VPN · Performance / Microphone · Camera / Idle.
+   Idle spans both columns while alone in its row. It uses standard tile
+   width when it shares the row. Its collapsed content is a clock icon and
+   the Idle label. Press the tile to reveal the Keep awake switch and the
+   active inhibitors below the row. An inhibitor without a known owner
+   appears as a compositor entry. Closing the section leaves Keep awake active.
 3. Divider.
 4. **Sliders**: output volume, then one per controllable display.
 
@@ -170,6 +174,7 @@ Top to bottom:
 | Performance | next profile, cycling | Saver / Balanced / Performance / Unavailable | profile ≠ Balanced | segmented choice |
 | Microphone | mute the source | On / Muted / Unavailable | not muted | — |
 | Camera | — | In use / Idle | camera in use | — |
+| Idle | expand details | — | — | Keep awake and active inhibitors |
 
 ### Expanded panel
 

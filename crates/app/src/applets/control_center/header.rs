@@ -4,7 +4,7 @@ use ui::components::{Button, ButtonVariant, IconButton};
 use ui::theme::Theme;
 use ui::tokens::{IconSize, Spacing, TextSize};
 
-use super::ControlCenter;
+use super::{ControlCenter, Expanded};
 use crate::applets::AppletKind;
 use crate::bar::battery_icon;
 use crate::shell::state::Snapshot;
@@ -13,7 +13,7 @@ use crate::shell::{Shell, Surface};
 pub fn render(
     snapshot: &Snapshot,
     theme: &Theme,
-    power_open: bool,
+    expanded: Option<Expanded>,
     cx: &mut Context<ControlCenter>,
 ) -> AnyElement {
     let (icon, color, title, subtitle) = match snapshot.battery {
@@ -90,9 +90,9 @@ pub fn render(
         )
         .child(
             IconButton::new("power-button", "power.svg")
-                .selected(power_open)
+                .selected(expanded == Some(Expanded::Power))
                 .tooltip("Power")
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_power(cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_expanded(Expanded::Power, cx))),
         )
         .into_any_element()
 }

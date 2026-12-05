@@ -1,9 +1,12 @@
-use crate::compositor::{Compositor, KeyboardLayouts, WorkspaceInfo};
+use crate::compositor::{Compositor, CompositorBackend, KeyboardLayouts, WorkspaceInfo};
 use arc_swap::ArcSwap;
 use niri_ipc::{Request, Response, socket::Socket};
 use std::panic::catch_unwind;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
 use tokio::sync::{Notify, broadcast};
 
 #[derive(Default)]
@@ -157,6 +160,31 @@ fn logout_with_socket(mut socket: Socket) -> anyhow::Result<()> {
     }
 }
 
+pub(crate) fn session_socket_path() -> Option<PathBuf> {
+    std::env::var_os(niri_ipc::socket::SOCKET_PATH_ENV)
+        .filter(|_| CompositorBackend::from_env() == CompositorBackend::Niri)
+        .map(PathBuf::from)
+}
+
+pub(crate) async fn power_off_monitors(socket_path: &Path) -> anyhow::Result<()> {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let mut socket = UnixStream::connect(socket_path).await?;
+        let mut request =
+            serde_json::to_vec(&Request::Action(niri_ipc::Action::PowerOffMonitors {}))?;
+        request.push(b'\n');
+        socket.write_all(&request).await?;
+
+        let mut reply = String::new();
+        BufReader::new(socket).read_line(&mut reply).await?;
+        match serde_json::from_str::<niri_ipc::Reply>(&reply)? {
+            Ok(Response::Handled) => Ok(()),
+            Ok(response) => anyhow::bail!("Unexpected Niri monitor power response: {response:?}"),
+            Err(error) => anyhow::bail!("Niri rejected monitor power off: {error}"),
+        }
+    })
+    .await?
+}
+
 pub async fn run_events_listener(
     current_workspace: Arc<ArcSwap<WorkspaceInfo>>,
     tx: broadcast::Sender<WorkspaceInfo>,
@@ -214,6 +242,38 @@ pub async fn run_events_listener(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn monitor_power_off_ipc_sends_the_action_and_propagates_rejection() {
+        let path = std::env::temp_dir().join(format!(
+            "starshell-niri-monitor-power-{}.sock",
+            std::process::id()
+        ));
+        let listener = tokio::net::UnixListener::bind(&path).expect("mock socket");
+        let server = tokio::time::timeout(Duration::from_secs(2), async {
+            let (stream, _) = listener.accept().await.expect("connection");
+            let mut stream = BufReader::new(stream);
+            let mut request = String::new();
+            stream.read_line(&mut request).await.expect("request");
+            assert!(matches!(
+                serde_json::from_str::<Request>(&request).expect("typed request"),
+                Request::Action(niri_ipc::Action::PowerOffMonitors {})
+            ));
+            stream
+                .get_mut()
+                .write_all(b"{\"Err\":\"power off denied\"}\n")
+                .await
+                .expect("response");
+        });
+        let (served, result) = tokio::join!(server, power_off_monitors(&path));
+        std::fs::remove_file(path).expect("fixture cleanup");
+        served.expect("mock server should receive the command");
+        let error = result.expect_err("rejection should reach the idle service");
+        assert_eq!(
+            error.to_string(),
+            "Niri rejected monitor power off: power off denied"
+        );
+    }
 
     #[tokio::test]
     async fn logout_ipc_sends_quit_and_validates_the_reply() {

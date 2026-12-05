@@ -25,6 +25,8 @@ pub fn render(
         Expanded::Bluetooth => bluetooth(snapshot, theme),
         Expanded::Vpn => vpn(snapshot, theme),
         Expanded::Performance => performance(snapshot),
+        Expanded::Idle => center.idle.render(theme, cx),
+        Expanded::Power => super::header::power_actions(theme, cx),
     }
 }
 

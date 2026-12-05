@@ -1,5 +1,7 @@
+mod idle;
 pub mod service;
 
+pub use idle::{IdleConnection, IdleUpdate};
 pub use service::{
     IpcMessage, IpcSubscriber, pop_ipc_command, push_ipc_command, send_ipc_command,
     wait_for_ipc_command,
@@ -31,6 +33,7 @@ pub enum IpcCommand {
     Default,
     Ping,
     Lock,
+    ReloadConfig,
     Quit,
     Terminal,
     Browser,
@@ -97,6 +100,7 @@ impl FromStr for IpcCommand {
             "default" => Ok(IpcCommand::Default),
             "ping" => Ok(IpcCommand::Ping),
             "lock" | "lockscreen" | "lock-screen" | "toggle-lock" => Ok(IpcCommand::Lock),
+            "reload-config" => Ok(IpcCommand::ReloadConfig),
             "quit" | "exit" => Ok(IpcCommand::Quit),
             "terminal" | "term" | "launch-terminal" => Ok(IpcCommand::Terminal),
             "browser" | "web" | "launch-browser" => Ok(IpcCommand::Browser),
@@ -147,6 +151,7 @@ pub fn encode_command(command: &IpcCommand) -> String {
         IpcCommand::Default => "default".to_string(),
         IpcCommand::Ping => "ping".to_string(),
         IpcCommand::Lock => "lock".to_string(),
+        IpcCommand::ReloadConfig => "reload-config".to_string(),
         IpcCommand::Quit => "quit".to_string(),
         IpcCommand::Terminal => "terminal".to_string(),
         IpcCommand::Browser => "browser".to_string(),

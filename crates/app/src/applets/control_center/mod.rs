@@ -1,4 +1,5 @@
 mod header;
+mod idle;
 mod panels;
 mod tiles;
 
@@ -19,6 +20,8 @@ pub enum Expanded {
     Bluetooth,
     Vpn,
     Performance,
+    Idle,
+    Power,
 }
 
 pub struct PasswordPrompt {
@@ -30,7 +33,7 @@ pub struct ControlCenter {
     focus: FocusHandle,
     state: Entity<ShellState>,
     expanded: Option<Expanded>,
-    power_open: bool,
+    idle: idle::IdlePanel,
     password: Option<PasswordPrompt>,
     _observe: Subscription,
 }
@@ -43,7 +46,7 @@ impl ControlCenter {
             focus: cx.focus_handle(),
             state,
             expanded: None,
-            power_open: false,
+            idle: idle::IdlePanel::default(),
             password: None,
             _observe: observe,
         }
@@ -54,17 +57,19 @@ impl ControlCenter {
     }
 
     fn toggle_expanded(&mut self, expanded: Expanded, cx: &mut Context<Self>) {
-        self.expanded = if self.expanded == Some(expanded) {
+        let next = if self.expanded == Some(expanded) {
             None
         } else {
             Some(expanded)
         };
+        if self.expanded == Some(Expanded::Idle) {
+            self.idle = idle::IdlePanel::default();
+        }
+        if next == Some(Expanded::Idle) {
+            self.idle.open(cx);
+        }
+        self.expanded = next;
         self.password = None;
-        cx.notify();
-    }
-
-    fn toggle_power(&mut self, cx: &mut Context<Self>) {
-        self.power_open = !self.power_open;
         cx.notify();
     }
 
@@ -100,12 +105,14 @@ impl ControlCenter {
 
     fn row(
         &mut self,
-        pair: [tiles::TileKind; 2],
+        row: &[tiles::TileKind],
         snapshot: &Snapshot,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let tiles = pair.map(|kind| tiles::tile(kind, snapshot, self.expanded, cx));
+        let tiles = row
+            .iter()
+            .map(|&kind| tiles::tile(kind, snapshot, self.expanded, cx));
         let mut elements = vec![
             div()
                 .flex()
@@ -115,7 +122,7 @@ impl ControlCenter {
                 .into_any_element(),
         ];
         if let Some(expanded) = self.expanded
-            && pair.iter().any(|kind| kind.panel() == Some(expanded))
+            && row.iter().any(|kind| kind.panel() == Some(expanded))
         {
             let content = panels::render(expanded, self, snapshot, theme, cx);
             elements.push(
@@ -135,18 +142,18 @@ impl Render for ControlCenter {
         let theme = cx.global::<Theme>().clone();
         let snapshot = self.state.read(cx).snapshot.clone();
         let mut grid = Vec::new();
-        for pair in tiles::ROWS {
-            grid.extend(self.row(pair, &snapshot, &theme, cx));
+        for row in tiles::TILES.chunks(tiles::COLUMNS) {
+            grid.extend(self.row(row, &snapshot, &theme, cx));
         }
-        let power_open = self.power_open;
+        let expanded = self.expanded;
 
         panel(&theme)
             .id("control-center")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::handle_key))
             .w_full()
-            .child(header::render(&snapshot, &theme, power_open, cx))
-            .when(power_open, |panel| {
+            .child(header::render(&snapshot, &theme, expanded, cx))
+            .when(expanded == Some(Expanded::Power), |panel| {
                 panel.child(reveal("power-actions", header::power_actions(&theme, cx)))
             })
             .child(

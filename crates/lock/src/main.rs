@@ -37,6 +37,7 @@ fn run() {
     let command = match args.first().map(String::as_str) {
         None => None,
         Some("lock") => Some("lock"),
+        Some("reload-config") => Some("reload-config"),
         Some("quit") => Some("quit"),
         Some("--version" | "-v" | "version") => {
             println!("Starshell lock {}", env!("CARGO_PKG_VERSION"));
@@ -67,7 +68,7 @@ fn run() {
             cx.set_global(state::LockState::new());
             surfaces::init(cx);
             handle_commands(cx);
-            ipc_subscriber.start();
+            ipc_subscriber.start_with_idle(&cx.global::<state::LockState>().idle);
         });
 }
 
@@ -75,15 +76,27 @@ fn handle_commands(cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
             services::wait_for_ipc_command().await;
-            cx.update(|cx| {
+            let config = cx.update(|cx| {
+                let mut reload = false;
                 while let Some(command) = services::pop_ipc_command() {
                     match command {
                         IpcCommand::Lock => surfaces::lock(cx),
+                        IpcCommand::ReloadConfig => reload = true,
                         IpcCommand::Quit => cx.quit(),
                         _ => {}
                     }
                 }
+                reload.then(|| cx.global::<state::LockState>().config.clone())
             });
+            if let Some(config) = config {
+                match services::spawn_blocking(move || config.reload()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        services::log_warn!("Lock", "Failed to reload config: {error}")
+                    }
+                    Err(error) => services::log_warn!("Lock", "Config reload task failed: {error}"),
+                }
+            }
         }
     })
     .detach();
@@ -99,6 +112,7 @@ USAGE:
 COMMANDS:
     (no args)           Start the daemon
     lock                Lock the screen now
+    reload-config       Reload the configuration
     quit                Stop the running daemon
     help, --help, -h    Print this help message"#
     );

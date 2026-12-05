@@ -13,12 +13,18 @@ pub enum TileKind {
     Performance,
     Microphone,
     Camera,
+    Idle,
 }
 
-pub const ROWS: [[TileKind; 2]; 3] = [
-    [TileKind::Wifi, TileKind::Bluetooth],
-    [TileKind::Vpn, TileKind::Performance],
-    [TileKind::Microphone, TileKind::Camera],
+pub const COLUMNS: usize = 2;
+pub const TILES: [TileKind; 7] = [
+    TileKind::Wifi,
+    TileKind::Bluetooth,
+    TileKind::Vpn,
+    TileKind::Performance,
+    TileKind::Microphone,
+    TileKind::Camera,
+    TileKind::Idle,
 ];
 
 impl TileKind {
@@ -28,6 +34,7 @@ impl TileKind {
             Self::Bluetooth => Some(Expanded::Bluetooth),
             Self::Vpn => Some(Expanded::Vpn),
             Self::Performance => Some(Expanded::Performance),
+            Self::Idle => Some(Expanded::Idle),
             Self::Microphone | Self::Camera => None,
         }
     }
@@ -159,6 +166,12 @@ pub fn state(kind: TileKind, snapshot: &Snapshot) -> TileState {
             .to_string(),
             active: snapshot.capture.camera_in_use,
         },
+        TileKind::Idle => TileState {
+            icon: "clock.svg",
+            title: "Idle",
+            status: String::new(),
+            active: false,
+        },
     }
 }
 
@@ -265,6 +278,22 @@ mod tests {
         snapshot.power_profile = Some(PowerProfile::PowerSaver);
         assert_eq!(state(TileKind::Performance, &snapshot).status, "Saver");
         assert!(state(TileKind::Performance, &snapshot).active);
+    }
+
+    #[test]
+    fn idle_occupies_the_last_row_below_microphone_and_camera() {
+        let rows: Vec<_> = TILES.chunks(COLUMNS).collect();
+        assert_eq!(
+            rows[2..],
+            [
+                &[TileKind::Microphone, TileKind::Camera][..],
+                &[TileKind::Idle][..],
+            ],
+        );
+        let idle = state(TileKind::Idle, &snapshot());
+        assert_eq!((idle.icon, idle.title), ("clock.svg", "Idle"));
+        assert!(idle.status.is_empty());
+        assert_eq!(TileKind::Idle.panel(), Some(Expanded::Idle));
     }
 
     #[test]

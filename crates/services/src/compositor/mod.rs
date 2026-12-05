@@ -54,6 +54,16 @@ enum CompositorBackend {
 }
 
 impl CompositorBackend {
+    fn from_env() -> Self {
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        Self::detect(
+            &desktop,
+            std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some(),
+            std::env::var_os(niri_ipc::socket::SOCKET_PATH_ENV).is_some(),
+            std::env::var_os(mango_ipc::SOCKET_PATH_ENV).is_some(),
+        )
+    }
+
     fn detect(desktop: &str, hyprland: bool, niri: bool, mango: bool) -> Self {
         for component in desktop.split(':') {
             match component.trim().to_ascii_lowercase().as_str() {
@@ -95,13 +105,7 @@ impl CompositorService {
 
     pub fn new() -> Self {
         let refresh_rate = Arc::new(ArcSwap::from_pointee(60.0));
-        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-        let backend = CompositorBackend::detect(
-            &desktop,
-            std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some(),
-            std::env::var_os(niri_ipc::socket::SOCKET_PATH_ENV).is_some(),
-            std::env::var_os(mango_ipc::SOCKET_PATH_ENV).is_some(),
-        );
+        let backend = CompositorBackend::from_env();
         let mango = (backend == CompositorBackend::Mango).then(mangowm::Mango::new);
         let compositor: Arc<dyn Compositor> = if let Some(backend) = &mango {
             Arc::new(backend.clone())
