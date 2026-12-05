@@ -6,8 +6,8 @@ members = ["crates/*"]
 license = "MIT"
 
 [workspace.dependencies]
-gpui = { package = "gpui-ce", git = "https://github.com/moiCR/gpui-capsule", branch = "dev", features = ["wayland"] }
-gpui_platform = { package = "gpui_ce_platform", git = "https://github.com/moiCR/gpui-capsule", branch = "dev", features = ["wayland"] }
+gpui = { package = "gpui-ce", git = "https://github.com/Akergez/starshell", rev = "69a53eba2a91f15b3d6d43b54b7ee57dcd321f83", features = ["wayland"] }
+gpui_platform = { package = "gpui_ce_platform", git = "https://github.com/Akergez/starshell", rev = "69a53eba2a91f15b3d6d43b54b7ee57dcd321f83", features = ["wayland"] }
 
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
