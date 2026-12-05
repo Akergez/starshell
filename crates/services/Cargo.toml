@@ -15,8 +15,8 @@ anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = "1.0"
 dirs = { workspace = true }
-zbus = { version = "5.18.0", default-features = false, features = ["tokio"] }
-ksni = { version = "0.3.6", features = ["tokio"] }
+zbus = { version = "5.18.0", default-features = false, features = ["async-io"] }
+ksni = { version = "0.3.6", default-features = false, features = ["async-io"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 sha2 = "0.10"
 chrono = { workspace = true }

@@ -28,7 +28,8 @@
 - Favor composition over unnecessary abstractions.
 - **Tokio vs. GPUI Executor**:
   - GPUI worker threads (`Worker-*`, `smol-*`) do NOT run a Tokio reactor.
-  - All D-Bus interactions (`zbus 5.x`), system socket listeners, and background IPC loops MUST run inside Tokio's runtime via `tokio::spawn` or with an entered runtime handle (`let _guard = services::tokio_handle().enter();`).
+  - Starshell D-Bus interactions (`zbus 5.x`), system socket listeners, and background IPC loops MUST run inside Tokio's runtime via `tokio::spawn` or with an entered runtime handle (`let _guard = services::tokio_handle().enter();`).
+  - Keep `zbus` and `ksni` on their `async-io` features. Enabling `zbus/tokio` also changes GPUI's smol-based D-Bus code through Cargo feature unification and causes reactor panics.
   - Never instantiate or await `zbus::Connection` or proxies directly inside bare GPUI tasks (`cx.spawn` / `background_executor().spawn`).
   - Communicate from background Tokio tasks to GPUI strictly via asynchronous channels (`tokio::sync::mpsc` or `broadcast`), ingesting them in the UI via `window_context.update` or `entity.update`.
 
