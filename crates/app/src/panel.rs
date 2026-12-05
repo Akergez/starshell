@@ -1,12 +1,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, LinuxWindowBackground, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    App, AppContext, Global, LinuxWindowBackground, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions,
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
     px,
 };
+use services::DisplayFailures;
 use ui::theme::Theme;
 
 use crate::settings::Settings;
@@ -14,18 +16,33 @@ use crate::settings::Settings;
 // A window whose surface never presents a frame stays invisible while still
 // counting as open, so it is closed and the next request opens a fresh one.
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(3);
+const DISPLAY_RETRY_AFTER: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct SettingsDisplays {
+    failures: DisplayFailures,
+    generation: u64,
+}
+
+impl Global for SettingsDisplays {}
 
 pub struct SettingsPanel;
 
 impl SettingsPanel {
-    fn window(cx: &gpui::App) -> Option<WindowHandle<Settings>> {
+    fn window(cx: &App) -> Option<WindowHandle<Settings>> {
         cx.windows()
             .into_iter()
             .find_map(|window| window.downcast::<Settings>())
     }
 
-    pub fn window_options(cx: &gpui::App) -> WindowOptions {
-        let display_id = cx.primary_display().map(|display| display.id());
+    fn init_displays(cx: &mut App) {
+        if cx.try_global::<SettingsDisplays>().is_none() {
+            cx.set_global(SettingsDisplays::default());
+        }
+    }
+
+    pub fn window_options(cx: &App) -> WindowOptions {
+        let display_id = services::primary_display_target(cx).map(|target| target.selected().id());
         Self::surface_options(
             display_id,
             crate::shell::initial_overlay_size(display_id, cx),
@@ -58,7 +75,7 @@ impl SettingsPanel {
         }
     }
 
-    pub fn open(cx: &mut gpui::App) -> Option<WindowHandle<Settings>> {
+    pub fn open(cx: &mut App) -> Option<WindowHandle<Settings>> {
         if let Some(handle) = Self::window(cx)
             && handle
                 .update(cx, |settings, window, cx| settings.reopen(window, cx))
@@ -67,40 +84,94 @@ impl SettingsPanel {
             return Some(handle);
         }
 
-        let options = Self::window_options(cx);
-
-        match cx.open_window(options, |window, cx| {
-            window.set_rem_size(cx.global::<Theme>().font_size());
-            cx.new(|cx| Settings::new(window, cx))
-        }) {
-            Ok(w) => {
-                services::log_info!("Shell", "Settings window opened");
-                let presented = Arc::new(AtomicBool::new(false));
-                let frame_seen = presented.clone();
-                let _ = w.update(cx, |_, window, _| {
-                    window.on_next_frame(move |_, _| frame_seen.store(true, Ordering::Relaxed));
-                });
-                cx.spawn(async move |cx| {
-                    cx.background_executor().timer(FIRST_FRAME_TIMEOUT).await;
-                    if !presented.load(Ordering::Relaxed) {
-                        services::log_error!(
-                            "Shell",
-                            "Settings window never presented a frame, closing it"
-                        );
-                        let _ = w.update(cx, |_, window, _| window.remove_window());
-                    }
-                })
-                .detach();
-                Some(w)
+        Self::init_displays(cx);
+        let target = services::primary_display_target(cx)?;
+        let generation = {
+            let state = cx.global_mut::<SettingsDisplays>();
+            state.generation = state.generation.wrapping_add(1);
+            state.generation
+        };
+        let now = Instant::now();
+        let mut attempted = Vec::new();
+        while let Some(candidate) =
+            cx.global::<SettingsDisplays>()
+                .failures
+                .candidate(&target, now, DISPLAY_RETRY_AFTER)
+        {
+            if attempted.contains(&candidate.id()) {
+                break;
             }
-            Err(err) => {
-                services::log_error!("Shell", "Failed to open settings window: {err}");
-                None
+            attempted.push(candidate.id());
+            let display = candidate.id();
+            let options = Self::surface_options(
+                Some(display),
+                crate::shell::initial_overlay_size(Some(display), cx),
+            );
+            let presented = Arc::new(AtomicBool::new(false));
+            let frame_seen = presented.clone();
+            let frame_key = target.key().clone();
+            match cx.open_window(options, |window, cx| {
+                window.on_next_frame(move |_, cx| {
+                    frame_seen.store(true, Ordering::Relaxed);
+                    let state = cx.global_mut::<SettingsDisplays>();
+                    if state.generation == generation {
+                        state.failures.record_presented(&frame_key);
+                    }
+                });
+                window.set_rem_size(cx.global::<Theme>().font_size());
+                cx.new(|cx| Settings::new(window, cx))
+            }) {
+                Ok(handle) => {
+                    services::log_info!("Shell", "Settings window opened");
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(FIRST_FRAME_TIMEOUT).await;
+                        let retry = cx.update(|cx| {
+                            let state = cx.global::<SettingsDisplays>();
+                            if state.generation != generation
+                                || presented.load(Ordering::Relaxed)
+                            {
+                                return false;
+                            }
+                            if let Some(target) = services::display_target(cx, Some(display)) {
+                                cx.global_mut::<SettingsDisplays>().failures.record_failure(
+                                    target.key(),
+                                    display,
+                                    Instant::now(),
+                                );
+                            }
+                            let _ = handle.update(cx, |_, window, _| window.remove_window());
+                            cx.defer(|cx| {
+                                Self::open(cx);
+                            });
+                            true
+                        });
+                        if retry {
+                            services::log_error!(
+                                "Shell",
+                                "Settings window never presented a frame, trying another display object"
+                            );
+                        }
+                    })
+                    .detach();
+                    return Some(handle);
+                }
+                Err(error) => {
+                    services::log_error!("Shell", "Failed to open settings window: {error}");
+                    cx.global_mut::<SettingsDisplays>().failures.record_failure(
+                        target.key(),
+                        display,
+                        now,
+                    );
+                }
             }
         }
+        None
     }
 
-    pub fn close(cx: &mut gpui::App) {
+    pub fn close(cx: &mut App) {
+        Self::init_displays(cx);
+        let state = cx.global_mut::<SettingsDisplays>();
+        state.generation = state.generation.wrapping_add(1);
         for window in cx.windows() {
             if let Some(settings_window) = window.downcast::<Settings>() {
                 let _ = settings_window.update(cx, |this, _, cx| {

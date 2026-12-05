@@ -4,6 +4,7 @@ pub mod clipboard;
 pub mod compositor;
 pub mod config;
 pub mod dbus_util;
+pub mod display_targets;
 pub mod emoji;
 pub mod icons;
 pub mod idle;
@@ -39,6 +40,10 @@ pub use compositor::{CompositorService, KeyboardLayouts, WorkspaceInfo};
 pub use config::{
     AppConfig, BarConfig, BarEdge, BarLayout, BarModule, ConfigService, Defaults, LockScreenConfig,
     LockscreenConfig, MprisConfig, UIConfig, UiConfig,
+};
+pub use display_targets::{
+    DisplayCandidate, DisplayFailures, DisplayKey, DisplayTarget, display_target, display_targets,
+    primary_display_target,
 };
 pub use emoji::{EmojiItem, EmojiService};
 pub use idle::{CompositorIdle, IdleEvent, IdleService, IdleStatus, report_session_locked};

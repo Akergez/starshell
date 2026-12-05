@@ -1,3 +1,7 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement, IntoElement,
     KeyDownEvent, LinuxWindowBackground, MouseButton, ParentElement, Render, Styled, Window,
@@ -5,6 +9,7 @@ use gpui::{
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
     px,
 };
+use services::DisplayFailures;
 use ui::components::fade_in;
 use ui::theme::Theme;
 use ui::theme::theme_manager::ThemeManager;
@@ -16,9 +21,14 @@ use crate::view::Launcher;
 struct LauncherWindow {
     handle: Option<WindowHandle<Root>>,
     launcher: Option<Entity<Launcher>>,
+    failures: DisplayFailures,
+    generation: u64,
 }
 
 impl Global for LauncherWindow {}
+
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(3);
+const DISPLAY_RETRY_AFTER: Duration = Duration::from_secs(5);
 
 pub fn init(cx: &mut App) {
     cx.set_global(LauncherWindow::default());
@@ -51,36 +61,96 @@ pub fn show(cx: &mut App) {
         }
         cx.set_global(ThemeManager::load_current());
 
-        let display = cx.primary_display();
-        let font_size = cx.global::<Theme>().font_size;
-        let size = display
-            .as_ref()
-            .map(|display| display.bounds().size)
-            .unwrap_or_else(|| {
-                gpui::size(
-                    units_to_pixels(size::PANEL_MIN_WIDTH, font_size),
-                    units_to_pixels(size::PANEL_MIN_HEIGHT, font_size),
-                )
-            });
-        let options = window_options(display.map(|display| display.id()), size);
-        let opened = cx.open_window(options, |window, cx| {
-            window.set_rem_size(cx.global::<Theme>().font_size());
-            let launcher = shared_launcher(window, cx);
-            cx.new(|cx| Root::new(launcher, window, cx))
-        });
-        match opened {
-            Ok(handle) => {
-                services::log_info!("Launcher", "Launcher window opened");
-                cx.global_mut::<LauncherWindow>().handle = Some(handle);
+        let Some(target) = services::primary_display_target(cx) else {
+            services::log_error!("Launcher", "No display available for the launcher");
+            return;
+        };
+        let generation = {
+            let state = cx.global_mut::<LauncherWindow>();
+            state.generation = state.generation.wrapping_add(1);
+            state.generation
+        };
+        let now = Instant::now();
+        let mut attempted = Vec::new();
+        while let Some(candidate) =
+            cx.global::<LauncherWindow>()
+                .failures
+                .candidate(&target, now, DISPLAY_RETRY_AFTER)
+        {
+            if attempted.contains(&candidate.id()) {
+                break;
             }
-            Err(error) => services::log_error!("Launcher", "Failed to open the launcher: {error}"),
+            attempted.push(candidate.id());
+            let display = candidate.id();
+            let presented = Arc::new(AtomicBool::new(false));
+            let frame_seen = presented.clone();
+            let frame_key = target.key().clone();
+            let opened = cx.open_window(
+                window_options(Some(display), candidate.bounds().size),
+                |window, cx| {
+                    window.on_next_frame(move |_, cx| {
+                        frame_seen.store(true, Ordering::Relaxed);
+                        let state = cx.global_mut::<LauncherWindow>();
+                        if state.generation == generation {
+                            state.failures.record_presented(&frame_key);
+                        }
+                    });
+                    window.set_rem_size(cx.global::<Theme>().font_size());
+                    let launcher = shared_launcher(window, cx);
+                    cx.new(|cx| Root::new(launcher, window, cx))
+                },
+            );
+            match opened {
+                Ok(handle) => {
+                    services::log_info!("Launcher", "Launcher window opened");
+                    cx.global_mut::<LauncherWindow>().handle = Some(handle);
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(FIRST_FRAME_TIMEOUT).await;
+                        let retry = cx.update(|cx| {
+                            let state = cx.global::<LauncherWindow>();
+                            if state.generation != generation || presented.load(Ordering::Relaxed) {
+                                return false;
+                            }
+                            if let Some(target) = services::display_target(cx, Some(display)) {
+                                cx.global_mut::<LauncherWindow>().failures.record_failure(
+                                    target.key(),
+                                    display,
+                                    Instant::now(),
+                                );
+                            }
+                            cx.global_mut::<LauncherWindow>().handle = None;
+                            true
+                        });
+                        if retry {
+                            services::log_error!(
+                                "Launcher",
+                                "Launcher never presented a frame, trying another display object"
+                            );
+                            let _ = handle.update(cx, |_, window, _| window.remove_window());
+                            cx.update(show);
+                        }
+                    })
+                    .detach();
+                    return;
+                }
+                Err(error) => {
+                    services::log_error!("Launcher", "Failed to open the launcher: {error}");
+                    cx.global_mut::<LauncherWindow>().failures.record_failure(
+                        target.key(),
+                        display,
+                        now,
+                    );
+                }
+            }
         }
     });
 }
 
 pub fn close(cx: &mut App) {
     cx.defer(|cx| {
-        if let Some(handle) = cx.global_mut::<LauncherWindow>().handle.take() {
+        let state = cx.global_mut::<LauncherWindow>();
+        state.generation = state.generation.wrapping_add(1);
+        if let Some(handle) = state.handle.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
     });

@@ -3,13 +3,17 @@ mod launch_apps;
 pub mod overlay;
 pub mod state;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
 use gpui::{
     App, AppContext, DisplayId, Global, LinuxWindowBackground, Pixels, WindowBounds, WindowHandle,
     WindowKind, WindowOptions,
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
     px,
 };
-use services::{AppState, BarEdge};
+use services::{AppState, BarEdge, DisplayCandidate, DisplayFailures, DisplayKey, DisplayTarget};
 use ui::theme::Theme;
 use ui::tokens::{size, units_to_pixels};
 
@@ -38,19 +42,30 @@ impl Placement {
     }
 }
 
+struct BarCover {
+    key: DisplayKey,
+    display: DisplayId,
+    handle: WindowHandle<Bar>,
+    opened: Instant,
+    presented: Arc<AtomicBool>,
+}
+
 #[derive(Default)]
 pub struct Shell {
-    bars: Vec<(DisplayId, WindowHandle<Bar>)>,
-    bar_failures: Vec<(DisplayId, std::time::Instant)>,
+    bars: Vec<BarCover>,
+    display_failures: DisplayFailures,
     overlay: Option<WindowHandle<Overlay>>,
     overlay_display: Option<DisplayId>,
+    overlay_opened: Option<Instant>,
+    overlay_presented: Option<Arc<AtomicBool>>,
     overlay_sizes: Vec<(Option<DisplayId>, gpui::Size<Pixels>)>,
     surface: Option<Surface>,
 }
 
 impl Global for Shell {}
 
-const BAR_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+const BAR_RETRY_AFTER: Duration = Duration::from_secs(5);
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 
 impl Shell {
     pub fn init(cx: &mut App) {
@@ -129,9 +144,11 @@ impl Shell {
         if Self::current(cx) == Some(Surface::Polkit) && surface != Surface::Polkit {
             return;
         }
-        let display = placement
-            .display
-            .or_else(|| cx.primary_display().map(|display| display.id()));
+        let Some(target) = services::display_target(cx, placement.display) else {
+            services::log_error!("Shell", "No display available for overlay");
+            return;
+        };
+        let display = Some(target.selected().id());
         let existing = cx
             .global::<Shell>()
             .overlay
@@ -156,27 +173,60 @@ impl Shell {
             .find(|(known, _)| *known == display)
             .map(|(_, size)| *size)
             .unwrap_or_else(|| initial_overlay_size(display, cx));
-        let options = overlay_options(display, size);
-        let opened = cx.open_window(options, |window, cx| {
-            window.set_rem_size(cx.global::<Theme>().font_size());
-            cx.new(|cx| Overlay::new(surface, placement.x, window, cx))
-        });
-        match opened {
-            Ok(handle) => {
-                let shell = cx.global_mut::<Shell>();
-                shell.overlay = Some(handle);
-                shell.overlay_display = display;
-                shell.surface = Some(surface);
-                Self::sync_bar_visibility(cx);
-                cx.refresh_windows();
+        let now = Instant::now();
+        let mut attempted = Vec::new();
+        while let Some(candidate) =
+            cx.global::<Shell>()
+                .display_failures
+                .candidate(&target, now, BAR_RETRY_AFTER)
+        {
+            if attempted.contains(&candidate.id()) {
+                break;
             }
-            Err(error) => services::log_error!("Shell", "Failed to open overlay: {error}"),
+            attempted.push(candidate.id());
+            let display = Some(candidate.id());
+            let presented = Arc::new(AtomicBool::new(false));
+            let frame_seen = presented.clone();
+            let frame_key = target.key().clone();
+            let opened = cx.open_window(overlay_options(display, size), |window, cx| {
+                window.on_next_frame(move |_, cx| {
+                    frame_seen.store(true, Ordering::Relaxed);
+                    cx.global_mut::<Shell>()
+                        .display_failures
+                        .record_presented(&frame_key);
+                });
+                window.set_rem_size(cx.global::<Theme>().font_size());
+                cx.new(|cx| Overlay::new(surface, placement.x, window, cx))
+            });
+            match opened {
+                Ok(handle) => {
+                    let shell = cx.global_mut::<Shell>();
+                    shell.overlay = Some(handle);
+                    shell.overlay_display = display;
+                    shell.overlay_opened = Some(now);
+                    shell.overlay_presented = Some(presented);
+                    shell.surface = Some(surface);
+                    Self::sync_bar_visibility(cx);
+                    cx.refresh_windows();
+                    return;
+                }
+                Err(error) => {
+                    services::log_error!("Shell", "Failed to open overlay: {error}");
+                    cx.global_mut::<Shell>().display_failures.record_failure(
+                        target.key(),
+                        candidate.id(),
+                        now,
+                    );
+                }
+            }
         }
     }
 
     fn close_now(cx: &mut App) {
         let shell = cx.global_mut::<Shell>();
         shell.surface = None;
+        shell.overlay_opened = None;
+        shell.overlay_presented = None;
         let display = shell.overlay_display.take();
         if let Some(handle) = shell.overlay.take() {
             let size = handle
@@ -198,70 +248,168 @@ impl Shell {
     }
 
     fn sync_bar_visibility(cx: &mut App) {
-        let bars = cx.global::<Shell>().bars.clone();
-        for (_, bar) in bars {
+        let handles: Vec<_> = cx
+            .global::<Shell>()
+            .bars
+            .iter()
+            .map(|cover| cover.handle)
+            .collect();
+        for bar in handles {
             let _ = bar.update(cx, |bar, window, cx| bar.sync_visibility(window, cx));
         }
     }
 
     fn sync_bars(cx: &mut App) {
+        let targets = services::display_targets(cx);
+        let now = Instant::now();
+        cx.global_mut::<Shell>().display_failures.retain(&targets);
         let bars = std::mem::take(&mut cx.global_mut::<Shell>().bars);
-        let (mut alive, _closed): (Vec<_>, Vec<_>) = bars
-            .into_iter()
-            .partition(|(_, handle)| handle.read(cx).is_ok());
+        let mut alive = Vec::new();
+        for cover in bars {
+            let target = targets.iter().find(|target| target.key() == &cover.key);
+            let handle_alive = cover.handle.read(cx).is_ok();
+            if !handle_alive || target.is_none() {
+                if let Some(target) = target {
+                    cx.global_mut::<Shell>().display_failures.record_failure(
+                        target.key(),
+                        cover.display,
+                        now,
+                    );
+                }
+                let _ = cover
+                    .handle
+                    .update(cx, |_, window, _| window.remove_window());
+                continue;
+            }
+            if cover.presented.load(Ordering::Relaxed) {
+                cx.global_mut::<Shell>()
+                    .display_failures
+                    .record_presented(&cover.key);
+            } else if now.duration_since(cover.opened) > FIRST_FRAME_TIMEOUT {
+                services::log_error!(
+                    "Shell",
+                    "Bar on {:?} never presented a frame, trying another display object",
+                    cover.display
+                );
+                let _ = cover
+                    .handle
+                    .update(cx, |_, window, _| window.remove_window());
+                cx.global_mut::<Shell>().display_failures.record_failure(
+                    &cover.key,
+                    cover.display,
+                    now,
+                );
+                continue;
+            }
+            alive.push(cover);
+        }
+
         // A window the compositor closed (lock, output power off) must not
         // leave the surface state behind: it would block applets and polkit.
         let overlay_dead = cx
             .global::<Shell>()
             .overlay
             .is_some_and(|handle| handle.read(cx).is_err());
-        if overlay_dead {
-            services::log_info!("Shell", "Overlay window was closed by the compositor");
-            let shell = cx.global_mut::<Shell>();
-            shell.overlay = None;
-            shell.overlay_display = None;
-            shell.surface = None;
+        let overlay_starved = cx.global::<Shell>().overlay.is_some_and(|_| {
+            let shell = cx.global::<Shell>();
+            shell.overlay_presented.as_ref().is_some_and(|presented| {
+                !presented.load(Ordering::Relaxed)
+                    && shell
+                        .overlay_opened
+                        .is_some_and(|opened| now.duration_since(opened) > FIRST_FRAME_TIMEOUT)
+            })
+        });
+        if overlay_dead || overlay_starved {
+            let display = cx.global::<Shell>().overlay_display;
+            let surface = cx.global::<Shell>().surface;
+            let x = cx
+                .global::<Shell>()
+                .overlay
+                .and_then(|handle| handle.read(cx).ok())
+                .and_then(|overlay| overlay.anchor());
+            if let Some(target) = services::display_target(cx, display) {
+                let failed = display.unwrap_or_else(|| target.selected().id());
+                cx.global_mut::<Shell>()
+                    .display_failures
+                    .record_failure(target.key(), failed, now);
+            }
+            if overlay_starved {
+                services::log_error!(
+                    "Shell",
+                    "Overlay never presented a frame, trying another display object"
+                );
+            } else {
+                services::log_info!("Shell", "Overlay window was closed by the compositor");
+            }
+            Self::close_now(cx);
+            if overlay_starved && let Some(surface) = surface {
+                cx.defer(move |cx| Self::open_now(surface, Placement { display, x }, cx));
+            }
         }
-        // Display ids are Wayland object ids and get reused, so a display that
-        // lost its bar is retried instead of being blacklisted forever.
-        let displays: Vec<DisplayId> = cx.displays().iter().map(|display| display.id()).collect();
-        let now = std::time::Instant::now();
-        cx.global_mut::<Shell>()
-            .bar_failures
-            .retain(|(id, at)| displays.contains(id) && now.duration_since(*at) < BAR_RETRY_AFTER);
-        let failures = cx.global::<Shell>().bar_failures.clone();
-        let missing: Vec<DisplayId> = displays
-            .into_iter()
-            .filter(|id| alive.iter().all(|(display, _)| display != id))
-            .filter(|id| failures.iter().all(|(failed, _)| failed != id))
-            .collect();
-        for display in missing {
-            match Self::open_bar(display, cx) {
-                Some(handle) => {
-                    services::log_info!("Shell", "Bar opened on display {display:?}");
-                    alive.push((display, handle));
+
+        for target in &targets {
+            if alive.iter().any(|cover| cover.key == *target.key()) {
+                continue;
+            }
+            let Some(candidate) =
+                cx.global::<Shell>()
+                    .display_failures
+                    .candidate(target, now, BAR_RETRY_AFTER)
+            else {
+                continue;
+            };
+            match Self::open_bar(target, candidate, cx) {
+                Some(cover) => {
+                    services::log_info!("Shell", "Bar opened on display {:?}", candidate.id());
+                    alive.push(cover);
                 }
-                None => cx.global_mut::<Shell>().bar_failures.push((display, now)),
+                None => cx.global_mut::<Shell>().display_failures.record_failure(
+                    target.key(),
+                    candidate.id(),
+                    now,
+                ),
             }
         }
         cx.global_mut::<Shell>().bars = alive;
+        Self::sync_bar_visibility(cx);
     }
 
-    fn open_bar(display: DisplayId, cx: &mut App) -> Option<WindowHandle<Bar>> {
-        let options = bar_options(Some(display), cx);
-        cx.open_window(options, |window, cx| {
+    fn open_bar(
+        target: &DisplayTarget,
+        candidate: DisplayCandidate,
+        cx: &mut App,
+    ) -> Option<BarCover> {
+        let display = candidate.id();
+        let presented = Arc::new(AtomicBool::new(false));
+        let frame_seen = presented.clone();
+        let opened = cx.open_window(bar_options(candidate, cx), |window, cx| {
+            window.on_next_frame(move |_, _| frame_seen.store(true, Ordering::Relaxed));
             window.set_rem_size(cx.global::<Theme>().font_size());
             cx.new(|cx| Bar::new(Some(display), window, cx))
-        })
-        .inspect_err(|error| services::log_error!("Shell", "Failed to open bar: {error}"))
-        .ok()
+        });
+        match opened {
+            Ok(handle) => Some(BarCover {
+                key: target.key().clone(),
+                display,
+                handle,
+                opened: Instant::now(),
+                presented,
+            }),
+            Err(error) => {
+                services::log_error!("Shell", "Failed to open bar: {error}");
+                None
+            }
+        }
     }
 
     pub fn rebuild_bars(cx: &mut App) {
         cx.defer(|cx| {
+            cx.global_mut::<Shell>().display_failures.clear();
             let bars = std::mem::take(&mut cx.global_mut::<Shell>().bars);
-            for (_, bar) in bars {
-                let _ = bar.update(cx, |_, window, _| window.remove_window());
+            for cover in bars {
+                let _ = cover
+                    .handle
+                    .update(cx, |_, window, _| window.remove_window());
             }
             Self::close_now(cx);
             Self::sync_bars(cx);
@@ -300,18 +448,18 @@ impl Shell {
     }
 }
 
-fn bar_options(display: Option<DisplayId>, cx: &App) -> WindowOptions {
+fn bar_options(candidate: DisplayCandidate, cx: &App) -> WindowOptions {
     let height = Shell::bar_height(cx);
     let edge = match Shell::bar_position(cx) {
         BarEdge::Top => Anchor::TOP,
         BarEdge::Bottom => Anchor::BOTTOM,
     };
     WindowOptions {
-        display_id: display,
+        display_id: Some(candidate.id()),
         titlebar: None,
         window_bounds: Some(WindowBounds::Windowed(gpui::Bounds {
             origin: gpui::point(px(0.0), px(0.0)),
-            size: gpui::size(display_width(display, cx).unwrap_or(height), height),
+            size: gpui::size(candidate.bounds().size.width, height),
         })),
         app_id: Some("starshell-bar".to_string()),
         linux_window_background: LinuxWindowBackground::Transparent,
@@ -332,20 +480,12 @@ fn bar_options(display: Option<DisplayId>, cx: &App) -> WindowOptions {
     }
 }
 
-fn display_width(display: Option<DisplayId>, cx: &App) -> Option<Pixels> {
-    cx.displays()
-        .into_iter()
-        .find(|candidate| display.is_none_or(|id| candidate.id() == id))
-        .map(|display| display.bounds().size.width)
-}
-
 pub(crate) fn initial_overlay_size(display: Option<DisplayId>, cx: &App) -> gpui::Size<Pixels> {
-    if let Some(display) = cx
-        .displays()
-        .into_iter()
-        .find(|candidate| display.is_none_or(|id| candidate.id() == id))
-    {
-        return display.bounds().size;
+    if let Some(target) = services::display_target(cx, display) {
+        let candidate = display
+            .and_then(|display| target.candidate(display))
+            .unwrap_or_else(|| target.selected());
+        return candidate.bounds().size;
     }
     let font_size = cx.global::<Theme>().font_size;
     gpui::size(
