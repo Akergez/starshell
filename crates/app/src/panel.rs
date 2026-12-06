@@ -101,10 +101,11 @@ impl SettingsPanel {
             if attempted.contains(&candidate.id()) {
                 break;
             }
+            let explicit_display = !attempted.is_empty();
             attempted.push(candidate.id());
             let display = candidate.id();
             let options = Self::surface_options(
-                Some(display),
+                explicit_display.then_some(display),
                 crate::shell::initial_overlay_size(Some(display), cx),
             );
             let presented = Arc::new(AtomicBool::new(false));

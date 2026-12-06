@@ -80,13 +80,14 @@ pub fn show(cx: &mut App) {
             if attempted.contains(&candidate.id()) {
                 break;
             }
+            let explicit_display = !attempted.is_empty();
             attempted.push(candidate.id());
             let display = candidate.id();
             let presented = Arc::new(AtomicBool::new(false));
             let frame_seen = presented.clone();
             let frame_key = target.key().clone();
             let opened = cx.open_window(
-                window_options(Some(display), candidate.bounds().size),
+                window_options(explicit_display.then_some(display), candidate.bounds().size),
                 |window, cx| {
                     window.on_next_frame(move |_, cx| {
                         frame_seen.store(true, Ordering::Relaxed);
