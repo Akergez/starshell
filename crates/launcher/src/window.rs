@@ -1,42 +1,36 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::fs;
+use std::path::PathBuf;
 
-use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement, IntoElement,
-    KeyDownEvent, LinuxWindowBackground, MouseButton, ParentElement, Render, Styled, Window,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, div,
-    layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
-    px,
+use gpui_adaptive_colors::Color;
+use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Global, Styled, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px, size,
+    transparent_black,
 };
-use services::DisplayFailures;
-use ui::components::fade_in;
-use ui::theme::Theme;
-use ui::theme::theme_manager::ThemeManager;
-use ui::tokens::{size, units_to_pixels};
+use services::AppConfig;
 
 use crate::view::Launcher;
 
 #[derive(Default)]
 struct LauncherWindow {
-    handle: Option<WindowHandle<Root>>,
+    handle: Option<AnyWindowHandle>,
     launcher: Option<Entity<Launcher>>,
-    failures: DisplayFailures,
-    generation: u64,
+    last_seed: Option<u32>,
 }
 
 impl Global for LauncherWindow {}
 
-const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(3);
-const DISPLAY_RETRY_AFTER: Duration = Duration::from_secs(5);
-
 pub fn init(cx: &mut App) {
-    cx.set_global(LauncherWindow::default());
+    cx.set_global(LauncherWindow {
+        handle: None,
+        launcher: None,
+        last_seed: Some(read_shell_accent_seed()),
+    });
 }
 
-// The compositor can close the surface behind our back (lock, output off).
-// A dead handle left in the global turns every later toggle into a no-op.
-fn live_handle(cx: &mut App) -> Option<WindowHandle<Root>> {
+fn live_handle(cx: &mut App) -> Option<AnyWindowHandle> {
     let handle = cx.global::<LauncherWindow>().handle?;
     if handle.update(cx, |_, _, _| ()).is_ok() {
         Some(handle)
@@ -59,89 +53,49 @@ pub fn show(cx: &mut App) {
         if live_handle(cx).is_some() {
             return;
         }
-        cx.set_global(ThemeManager::load_current());
+        let seed = read_shell_accent_seed();
+        let dark_mode = AppConfig::load().ui.dark_mode;
+        if cx.global::<LauncherWindow>().last_seed != Some(seed) {
+            gpui_adaptive_colors::set_source(Color::from_u32(seed), cx);
+            cx.global_mut::<LauncherWindow>().last_seed = Some(seed);
+        }
 
-        let Some(target) = services::primary_display_target(cx) else {
-            services::log_error!("Launcher", "No display available for the launcher");
-            return;
+        let options = WindowOptions {
+            app_id: Some("starshell-launcher".to_string()),
+            titlebar: None,
+            window_background: WindowBackgroundAppearance::Transparent,
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(640.), px(520.)),
+            })),
+            kind: WindowKind::LayerShell(LayerShellOptions {
+                namespace: "starshell-launcher".to_string(),
+                layer: Layer::Overlay,
+                anchor: Anchor::TOP,
+                margin: Some((px(110.), px(0.), px(0.), px(0.))),
+                exclusive_zone: Some(px(0.)),
+                keyboard_interactivity: KeyboardInteractivity::Exclusive,
+                ..Default::default()
+            }),
+            ..Default::default()
         };
-        let generation = {
-            let state = cx.global_mut::<LauncherWindow>();
-            state.generation = state.generation.wrapping_add(1);
-            state.generation
-        };
-        let now = Instant::now();
-        let mut attempted = Vec::new();
-        while let Some(candidate) =
-            cx.global::<LauncherWindow>()
-                .failures
-                .candidate(&target, now, DISPLAY_RETRY_AFTER)
-        {
-            if attempted.contains(&candidate.id()) {
-                break;
+
+        match cx.open_window(options, move |window, cx| {
+            let mode = if dark_mode {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            };
+            Theme::change(mode, Some(window), cx);
+            let view = shared_launcher(window, cx);
+            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx).bg(transparent_black()))
+        }) {
+            Ok(handle) => {
+                services::log_info!("Launcher", "Launcher window opened");
+                cx.global_mut::<LauncherWindow>().handle = Some(handle.into());
             }
-            let explicit_display = !attempted.is_empty();
-            attempted.push(candidate.id());
-            let display = candidate.id();
-            let presented = Arc::new(AtomicBool::new(false));
-            let frame_seen = presented.clone();
-            let frame_key = target.key().clone();
-            let opened = cx.open_window(
-                window_options(explicit_display.then_some(display), candidate.bounds().size),
-                |window, cx| {
-                    window.on_next_frame(move |_, cx| {
-                        frame_seen.store(true, Ordering::Relaxed);
-                        let state = cx.global_mut::<LauncherWindow>();
-                        if state.generation == generation {
-                            state.failures.record_presented(&frame_key);
-                        }
-                    });
-                    window.set_rem_size(cx.global::<Theme>().font_size());
-                    let launcher = shared_launcher(window, cx);
-                    cx.new(|cx| Root::new(launcher, window, cx))
-                },
-            );
-            match opened {
-                Ok(handle) => {
-                    services::log_info!("Launcher", "Launcher window opened");
-                    cx.global_mut::<LauncherWindow>().handle = Some(handle);
-                    cx.spawn(async move |cx| {
-                        cx.background_executor().timer(FIRST_FRAME_TIMEOUT).await;
-                        let retry = cx.update(|cx| {
-                            let state = cx.global::<LauncherWindow>();
-                            if state.generation != generation || presented.load(Ordering::Relaxed) {
-                                return false;
-                            }
-                            if let Some(target) = services::display_target(cx, Some(display)) {
-                                cx.global_mut::<LauncherWindow>().failures.record_failure(
-                                    target.key(),
-                                    display,
-                                    Instant::now(),
-                                );
-                            }
-                            cx.global_mut::<LauncherWindow>().handle = None;
-                            true
-                        });
-                        if retry {
-                            services::log_error!(
-                                "Launcher",
-                                "Launcher never presented a frame, trying another display object"
-                            );
-                            let _ = handle.update(cx, |_, window, _| window.remove_window());
-                            cx.update(show);
-                        }
-                    })
-                    .detach();
-                    return;
-                }
-                Err(error) => {
-                    services::log_error!("Launcher", "Failed to open the launcher: {error}");
-                    cx.global_mut::<LauncherWindow>().failures.record_failure(
-                        target.key(),
-                        display,
-                        now,
-                    );
-                }
+            Err(error) => {
+                services::log_error!("Launcher", "Failed to open the launcher: {error}");
             }
         }
     });
@@ -149,18 +103,15 @@ pub fn show(cx: &mut App) {
 
 pub fn close(cx: &mut App) {
     cx.defer(|cx| {
-        let state = cx.global_mut::<LauncherWindow>();
-        state.generation = state.generation.wrapping_add(1);
-        if let Some(handle) = state.handle.take() {
+        if let Some(handle) = cx.global_mut::<LauncherWindow>().handle.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
     });
 }
 
-// The launcher keeps its pop-launcher connection and results between openings.
 fn shared_launcher(window: &mut Window, cx: &mut App) -> Entity<Launcher> {
     if let Some(launcher) = cx.global::<LauncherWindow>().launcher.clone() {
-        launcher.update(cx, |launcher, cx| launcher.reset(cx));
+        launcher.update(cx, |launcher, cx| launcher.reset(window, cx));
         return launcher;
     }
     let launcher = cx.new(|cx| Launcher::new(window, cx));
@@ -168,78 +119,27 @@ fn shared_launcher(window: &mut Window, cx: &mut App) -> Entity<Launcher> {
     launcher
 }
 
-struct Root {
-    launcher: Entity<Launcher>,
-    focus: FocusHandle,
-}
-
-impl Root {
-    fn new(launcher: Entity<Launcher>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        window.focus(&launcher.read(cx).focus_handle(), cx);
-        Self {
-            launcher,
-            focus: cx.focus_handle(),
+pub fn read_shell_accent_seed() -> u32 {
+    let base = dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from(".config"))
+        .join("starshell")
+        .join("themes");
+    for file in ["current.toml", "selected.toml"] {
+        let Ok(content) = fs::read_to_string(base.join(file)) else {
+            continue;
+        };
+        let Ok(table) = content.parse::<toml::Table>() else {
+            continue;
+        };
+        if let Some(hex) = table
+            .get("accent_color")
+            .and_then(|value| value.get("hex"))
+            .and_then(|value| value.as_str())
+            .map(|value| value.trim_start_matches('#'))
+            && let Ok(rgb) = u32::from_str_radix(hex, 16)
+        {
+            return rgb;
         }
     }
-}
-
-impl Render for Root {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<Theme>();
-        let font_size = theme.font_size;
-        let viewport = window.viewport_size();
-        let width = units_to_pixels(size::LAUNCHER, font_size);
-
-        div()
-            .id("launcher-root")
-            .track_focus(&self.focus)
-            .size_full()
-            .font_family(theme.font_family())
-            .text_size(theme.font_size())
-            .text_color(theme.text())
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    close(cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| close(cx))
-            .on_mouse_down(MouseButton::Right, |_, _, cx| close(cx))
-            .child(
-                div()
-                    .absolute()
-                    .top(units_to_pixels(size::LAUNCHER_OFFSET, font_size))
-                    .left(((viewport.width - width) / 2.0).max(px(0.0)))
-                    .w(width)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .child(fade_in("launcher-content", self.launcher.clone())),
-            )
-    }
-}
-
-fn window_options(
-    display: Option<gpui::DisplayId>,
-    size: gpui::Size<gpui::Pixels>,
-) -> WindowOptions {
-    WindowOptions {
-        display_id: display,
-        titlebar: None,
-        window_bounds: Some(WindowBounds::Windowed(gpui::Bounds {
-            origin: gpui::point(px(0.0), px(0.0)),
-            size,
-        })),
-        app_id: Some("starshell-launcher".to_string()),
-        linux_window_background: LinuxWindowBackground::Transparent,
-        inactive_frame_interval: None,
-        kind: WindowKind::LayerShell(LayerShellOptions {
-            namespace: "starshell-launcher".to_string(),
-            layer: Layer::Overlay,
-            anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-            exclusive_zone: Some(px(0.0)),
-            keyboard_interactivity: KeyboardInteractivity::Exclusive,
-            ..Default::default()
-        }),
-        ..Default::default()
-    }
+    0x70B8FF
 }

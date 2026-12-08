@@ -278,6 +278,159 @@ impl Theme {
         on_accent.alpha = 1.0;
         on_accent
     }
+
+    pub fn is_dark(&self) -> bool {
+        self.mode == ThemeMode::Dark
+    }
+
+    pub fn surface_container_lowest(&self) -> Hsla {
+        if self.is_dark() {
+            mix(self.background(), gpui::black(), 0.25)
+        } else {
+            mix(self.surface(), gpui::white(), 0.5)
+        }
+    }
+
+    pub fn surface_container_low(&self) -> Hsla {
+        self.surface()
+    }
+
+    pub fn surface_container(&self) -> Hsla {
+        mix(self.surface(), self.elevated(), 0.5)
+    }
+
+    pub fn surface_container_high(&self) -> Hsla {
+        self.elevated()
+    }
+
+    pub fn surface_container_highest(&self) -> Hsla {
+        if self.is_dark() {
+            mix(self.elevated(), self.text(), 0.08)
+        } else {
+            mix(self.elevated(), self.text(), 0.06)
+        }
+    }
+
+    pub fn primary(&self) -> Hsla {
+        self.accent()
+    }
+
+    pub fn on_primary(&self) -> Hsla {
+        self.on_accent()
+    }
+
+    pub fn primary_container(&self) -> Hsla {
+        let hue = self.accent().hue.into_positive_degrees();
+        if self.is_dark() {
+            hsl_hsla(hue, 0.48, 0.24)
+        } else {
+            hsl_hsla(hue, 0.78, 0.88)
+        }
+    }
+
+    pub fn on_primary_container(&self) -> Hsla {
+        let hue = self.accent().hue.into_positive_degrees();
+        if self.is_dark() {
+            hsl_hsla(hue, 0.88, 0.90)
+        } else {
+            hsl_hsla(hue, 0.62, 0.16)
+        }
+    }
+
+    pub fn secondary_container(&self) -> Hsla {
+        let hue = self.accent().hue.into_positive_degrees();
+        if self.is_dark() {
+            hsl_hsla(hue, 0.26, 0.22)
+        } else {
+            hsl_hsla(hue, 0.42, 0.87)
+        }
+    }
+
+    pub fn on_secondary_container(&self) -> Hsla {
+        let hue = self.accent().hue.into_positive_degrees();
+        if self.is_dark() {
+            hsl_hsla(hue, 0.40, 0.90)
+        } else {
+            hsl_hsla(hue, 0.36, 0.18)
+        }
+    }
+
+    pub fn tertiary(&self) -> Hsla {
+        let hue = self.accent().hue.into_positive_degrees() + 60.0;
+        if self.is_dark() {
+            hsl_hsla(hue, 0.70, 0.76)
+        } else {
+            hsl_hsla(hue, 0.58, 0.42)
+        }
+    }
+
+    pub fn tertiary_container(&self) -> Hsla {
+        let hue = self.accent().hue.into_positive_degrees() + 60.0;
+        if self.is_dark() {
+            hsl_hsla(hue, 0.36, 0.24)
+        } else {
+            hsl_hsla(hue, 0.64, 0.88)
+        }
+    }
+
+    pub fn on_tertiary_container(&self) -> Hsla {
+        let hue = self.accent().hue.into_positive_degrees() + 60.0;
+        if self.is_dark() {
+            hsl_hsla(hue, 0.72, 0.90)
+        } else {
+            hsl_hsla(hue, 0.52, 0.16)
+        }
+    }
+
+    pub fn error_container(&self) -> Hsla {
+        let hue = self.error().hue.into_positive_degrees();
+        if self.is_dark() {
+            hsl_hsla(hue, 0.52, 0.22)
+        } else {
+            hsl_hsla(hue, 0.78, 0.90)
+        }
+    }
+
+    pub fn on_error_container(&self) -> Hsla {
+        let hue = self.error().hue.into_positive_degrees();
+        if self.is_dark() {
+            hsl_hsla(hue, 0.84, 0.90)
+        } else {
+            hsl_hsla(hue, 0.68, 0.20)
+        }
+    }
+
+    pub fn outline(&self) -> Hsla {
+        mix(self.border_variant(), self.text_muted(), 0.45)
+    }
+
+    pub fn outline_variant(&self) -> Hsla {
+        self.border_variant()
+    }
+
+    pub fn inverse_surface(&self) -> Hsla {
+        if self.is_dark() {
+            mix(self.text(), self.surface(), 0.08)
+        } else {
+            mix(self.text(), self.surface(), 0.12)
+        }
+    }
+
+    pub fn inverse_on_surface(&self) -> Hsla {
+        self.surface()
+    }
+
+    pub fn state_hover(&self, base: Hsla) -> Hsla {
+        mix(base, self.text(), 0.08)
+    }
+
+    pub fn state_pressed(&self, base: Hsla) -> Hsla {
+        mix(base, self.text(), 0.14)
+    }
+}
+
+fn hsl_hsla(hue: f32, saturation: f32, lightness: f32) -> Hsla {
+    gpui::hsla(hue.rem_euclid(360.0) / 360.0, saturation, lightness, 1.0)
 }
 
 fn luminance(color: Hsla) -> f32 {

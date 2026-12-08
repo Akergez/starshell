@@ -69,10 +69,12 @@ pub fn fraction_at(bounds: Bounds<Pixels>, x: Pixels) -> f32 {
 impl RenderOnce for Slider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>();
-        let fill_color = self.color.unwrap_or_else(|| theme.accent());
-        let track_color = theme.border_variant();
+        let fill_color = self.color.unwrap_or_else(|| theme.primary());
+        let track_color = theme.surface_container_highest();
+        let handle_gap = theme.surface_container_low();
         let track_top = (size::SLIDER_HITBOX - size::SLIDER_TRACK) / 2.0;
         let thumb_top = (size::SLIDER_HITBOX - size::SLIDER_THUMB) / 2.0;
+        let handle_width = 6.0;
         let dragging = window.use_keyed_state(
             ElementId::from((self.id.clone(), "dragging")),
             cx,
@@ -122,9 +124,12 @@ impl RenderOnce for Slider {
                     .transitions(|transitions| transitions.left(motion::fast_cubic()))
                     .child(
                         div()
-                            .ml(-units(size::SLIDER_THUMB / 2.0))
-                            .size(units(size::SLIDER_THUMB))
+                            .ml(-units(handle_width / 2.0))
+                            .w(units(handle_width))
+                            .h(units(size::SLIDER_THUMB))
                             .rounded_full()
+                            .border_2()
+                            .border_color(handle_gap)
                             .bg(fill_color),
                     ),
             )

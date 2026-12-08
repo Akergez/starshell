@@ -26,6 +26,7 @@ pub struct AppState {
     pub shelf: ShelfService,
 }
 
+#[cfg(feature = "gpui-shell")]
 impl gpui::Global for AppState {}
 
 impl Default for AppState {

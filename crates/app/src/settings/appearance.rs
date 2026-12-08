@@ -5,7 +5,6 @@ use ui::theme::animator::ThemeAnimator;
 use ui::theme::{Theme, theme_manager::ThemeManager};
 
 pub(crate) struct AppearanceStatus {
-    pub error: Option<String>,
     animator: ThemeAnimator,
     animation: Option<Task<()>>,
     persistence: tokio::sync::mpsc::UnboundedSender<Theme>,
@@ -20,7 +19,6 @@ pub(crate) fn initialize(cx: &mut App) {
     let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
     let (persist, mut persistence) = tokio::sync::mpsc::unbounded_channel::<Theme>();
     cx.set_global(AppearanceStatus {
-        error: None,
         animator: ThemeAnimator::new(cx.global::<Theme>().clone()),
         animation: None,
         persistence: persist.clone(),
@@ -97,20 +95,12 @@ pub(crate) fn initialize(cx: &mut App) {
                 let selected = cx.global::<ThemeManager>().selected_theme.clone();
                 let theme = match palette {
                     Ok(Some(rgb)) => {
-                        cx.global_mut::<AppearanceStatus>().error = None;
                         let mut theme =
                             Theme::from_wallpaper(rgb, settings.1, selected.font_family.clone());
                         theme.font_size = selected.font_size;
                         theme
                     }
-                    Ok(None) => {
-                        cx.global_mut::<AppearanceStatus>().error = None;
-                        selected.with_mode(settings.1)
-                    }
-                    Err(error) => {
-                        cx.global_mut::<AppearanceStatus>().error = Some(error);
-                        selected.with_mode(settings.1)
-                    }
+                    Ok(None) | Err(_) => selected.with_mode(settings.1),
                 };
                 let manager = cx.global_mut::<ThemeManager>();
                 manager.current_theme = theme.clone();
@@ -125,19 +115,6 @@ pub(crate) fn initialize(cx: &mut App) {
 
 pub(crate) fn persist_theme(theme: Theme, cx: &App) {
     let _ = cx.global::<AppearanceStatus>().persistence.send(theme);
-}
-
-pub(crate) fn set_font_size(font_size: f32, cx: &mut App) {
-    let manager = cx.global_mut::<ThemeManager>();
-    manager.selected_theme.font_size = font_size;
-    manager.current_theme.font_size = font_size;
-    let selected = manager.selected_theme.clone();
-    let current = manager.current_theme.clone();
-    if let Err(error) = ThemeManager::save_selected_theme(&selected) {
-        eprintln!("Failed to save selected theme: {error}");
-    }
-    persist_theme(current.clone(), cx);
-    transition_theme(current, cx);
 }
 
 pub(crate) fn transition_theme(theme: Theme, cx: &mut App) {

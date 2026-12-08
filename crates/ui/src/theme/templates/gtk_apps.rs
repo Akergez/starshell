@@ -1,9 +1,27 @@
 use crate::theme::templates::AppTheme;
 use crate::theme::{Theme, ThemeMode};
+use gpui::Hsla;
 use std::fs;
 use std::process::Command;
 
 pub struct GtkApps;
+
+fn gnome_accent_name(accent: Hsla) -> &'static str {
+    if accent.saturation < 0.15 {
+        return "slate";
+    }
+    let hue = accent.hue.into_positive_degrees();
+    match hue {
+        h if !(15.0..345.0).contains(&h) => "red",
+        h if h < 42.0 => "orange",
+        h if h < 72.0 => "yellow",
+        h if h < 155.0 => "green",
+        h if h < 195.0 => "teal",
+        h if h < 245.0 => "blue",
+        h if h < 305.0 => "purple",
+        _ => "pink",
+    }
+}
 
 impl GtkApps {
     fn refresh_gtk_theme(gtk_theme_name: &str, is_dark: bool) {
@@ -32,7 +50,8 @@ impl AppTheme for GtkApps {
         let fg = &theme.foreground_color.hex;
         let accent = &theme.accent_color.hex;
 
-        // 1. Update gsettings for GNOME/GTK desktop & XDG Desktop Portal
+        let accent_name = gnome_accent_name(theme.accent());
+
         let _ = Command::new("gsettings")
             .args([
                 "set",
@@ -46,17 +65,33 @@ impl AppTheme for GtkApps {
             .args([
                 "set",
                 "org.gnome.desktop.interface",
+                "accent-color",
+                accent_name,
+            ])
+            .status();
+
+        let _ = Command::new("gsettings")
+            .args([
+                "set",
+                "org.gnome.desktop.interface",
                 "gtk-theme",
                 gtk_theme_name,
             ])
             .status();
 
-        // 2. Update dconf directly for portal & GTK live sync
         let _ = Command::new("dconf")
             .args([
                 "write",
                 "/org/gnome/desktop/interface/color-scheme",
                 &format!("'{color_scheme}'"),
+            ])
+            .status();
+
+        let _ = Command::new("dconf")
+            .args([
+                "write",
+                "/org/gnome/desktop/interface/accent-color",
+                &format!("'{accent_name}'"),
             ])
             .status();
 
@@ -156,5 +191,24 @@ impl AppTheme for GtkApps {
         }
 
         let _ = Command::new("nwg-look").arg("-a").status();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::parse_hex_to_hsla;
+
+    #[test]
+    fn maps_accent_hex_to_gnome_accent_names() {
+        assert_eq!(gnome_accent_name(parse_hex_to_hsla("#FF7070")), "red");
+        assert_eq!(gnome_accent_name(parse_hex_to_hsla("#70B8FF")), "blue");
+        assert_eq!(gnome_accent_name(parse_hex_to_hsla("#5AD6A0")), "green");
+        assert_eq!(gnome_accent_name(parse_hex_to_hsla("#4CC9C0")), "teal");
+        assert_eq!(gnome_accent_name(parse_hex_to_hsla("#F5B567")), "orange");
+        assert_eq!(gnome_accent_name(parse_hex_to_hsla("#E8D44D")), "yellow");
+        assert_eq!(gnome_accent_name(parse_hex_to_hsla("#9E8CFC")), "purple");
+        assert_eq!(gnome_accent_name(parse_hex_to_hsla("#F27999")), "pink");
+        assert_eq!(gnome_accent_name(parse_hex_to_hsla("#888888")), "slate");
     }
 }

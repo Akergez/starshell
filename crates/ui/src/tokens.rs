@@ -63,11 +63,11 @@ pub enum Radius {
 impl Radius {
     pub const fn value(self) -> f32 {
         match self {
-            Self::XSmall => 2.0,
-            Self::Small => 4.0,
-            Self::Medium => 6.0,
-            Self::Large => 8.0,
-            Self::XLarge => 12.0,
+            Self::XSmall => 4.0,
+            Self::Small => 8.0,
+            Self::Medium => 12.0,
+            Self::Large => 18.0,
+            Self::XLarge => 24.0,
         }
     }
 
@@ -142,30 +142,31 @@ pub mod size {
     pub const PANEL_MIN_WIDTH: f32 = 200.0;
     pub const PANEL_MIN_HEIGHT: f32 = 160.0;
     pub const VIEWPORT_INSET: f32 = 48.0;
-    pub const TILE: f32 = 56.0;
-    pub const CONTROL: f32 = 32.0;
+    pub const TILE: f32 = 60.0;
+    pub const CONTROL: f32 = 34.0;
     pub const PERCENTAGE_LABEL: f32 = 36.0;
     pub const APPLICATION_ICON: f32 = 28.0;
     pub const NAVIGATION_LIST: f32 = 240.0;
-    pub const BAR: f32 = 28.0;
-    pub const BAR_CHIP: f32 = 22.0;
+    pub const BAR: f32 = 34.0;
+    pub const BAR_CHIP: f32 = 26.0;
     pub const BAR_HIDDEN_STRIP: f32 = 2.0;
-    pub const SLIDER_HITBOX: f32 = 16.0;
-    pub const SLIDER_TRACK: f32 = 4.0;
-    pub const SLIDER_THUMB: f32 = 10.0;
-    pub const SWITCH_WIDTH: f32 = 32.0;
-    pub const SWITCH_HEIGHT: f32 = 18.0;
-    pub const SWITCH_KNOB: f32 = 12.0;
+    pub const SLIDER_HITBOX: f32 = 22.0;
+    pub const SLIDER_TRACK: f32 = 10.0;
+    pub const SLIDER_THUMB: f32 = 18.0;
+    pub const SWITCH_WIDTH: f32 = 40.0;
+    pub const SWITCH_HEIGHT: f32 = 24.0;
+    pub const SWITCH_KNOB: f32 = 16.0;
     pub const COVER: f32 = 72.0;
-    pub const PLAYBACK: f32 = 40.0;
+    pub const PLAYBACK: f32 = 42.0;
 }
 
 pub mod motion {
     use super::Duration;
 
-    pub const APPEAR: Duration = Duration::from_millis(40);
-    pub const FAST: Duration = Duration::from_millis(80);
-    pub const BAR: Duration = Duration::from_millis(180);
+    pub const APPEAR: Duration = Duration::from_millis(120);
+    pub const FAST: Duration = Duration::from_millis(140);
+    pub const EXPRESSIVE_SPATIAL: Duration = Duration::from_millis(220);
+    pub const BAR: Duration = Duration::from_millis(200);
 
     pub fn ease_out_cubic(delta: f32) -> f32 {
         1.0 - (1.0 - delta).powi(3)
@@ -173,6 +174,13 @@ pub mod motion {
 
     pub fn ease_out_quint(delta: f32) -> f32 {
         1.0 - (1.0 - delta).powi(5)
+    }
+
+    pub fn ease_out_back(delta: f32) -> f32 {
+        let c1 = 1.25;
+        let c3 = c1 + 1.0;
+        let t = delta - 1.0;
+        1.0 + c3 * t.powi(3) + c1 * t.powi(2)
     }
 
     pub fn fast_cubic() -> gpui::Motion {
@@ -183,6 +191,11 @@ pub mod motion {
     pub fn fast_quint() -> gpui::Motion {
         use gpui::DurationWithEasing;
         FAST.with_easing(ease_out_quint)
+    }
+
+    pub fn expressive_spatial() -> gpui::Motion {
+        use gpui::DurationWithEasing;
+        EXPRESSIVE_SPATIAL.with_easing(ease_out_back)
     }
 }
 

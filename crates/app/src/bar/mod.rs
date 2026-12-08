@@ -8,7 +8,7 @@ use gpui::{
 };
 use services::{AppState, BarConfig, BarEdge, BarLayout, BarModule, IpcCommand, RecordStatus};
 use ui::theme::{Theme, mix};
-use ui::tokens::{IconSize, Radius, Spacing, TextSize, motion, size, units};
+use ui::tokens::{IconSize, Spacing, TextSize, motion, size, units};
 
 use crate::applets::AppletKind;
 use crate::shell::state::{ShellState, Snapshot};
@@ -204,18 +204,22 @@ impl Chip {
 
     fn render(self, theme: &Theme) -> gpui::Stateful<gpui::Div> {
         let base = if self.selected {
-            theme.element_selected()
+            theme.secondary_container()
         } else {
             gpui::transparent_black()
         };
         let hover = if self.selected {
-            mix(base, theme.text(), 0.06)
+            theme.state_hover(base)
         } else {
-            theme.ghost_hover()
+            theme.state_hover(theme.surface_container_high())
         };
-        let active = mix(hover, theme.text(), 0.08);
+        let active = if self.selected {
+            theme.state_pressed(base)
+        } else {
+            theme.state_pressed(theme.surface_container_high())
+        };
         let foreground = if self.selected {
-            theme.accent()
+            theme.on_secondary_container()
         } else {
             theme.text()
         };
@@ -228,11 +232,16 @@ impl Chip {
             .h(units(size::BAR_CHIP))
             .min_w(units(size::BAR_CHIP))
             .justify_center()
-            .px(Spacing::Small.rems())
-            .rounded(Radius::Medium.rems())
+            .px(Spacing::Medium.rems())
+            .rounded_full()
             .bg(base)
             .text_color(foreground)
             .text_size(TextSize::Small.pixels(theme.font_size))
+            .font_weight(if self.selected {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
             .active(move |style| style.bg(active))
@@ -448,19 +457,67 @@ impl Bar {
             .flex()
             .items_center()
             .gap(Spacing::XXSmall.rems())
+            .p(Spacing::XXSmall.rems())
+            .rounded_full()
+            .bg(theme.surface_container_high())
             .children(workspaces.into_iter().map(|workspace| {
                 let id = workspace.id;
-                Chip::new(ElementId::named_usize(
-                    "bar-workspace",
-                    workspace.num.max(0) as usize,
-                ))
-                .label(workspace.num.to_string())
-                .selected(id == current)
-                .render(theme)
-                .font_weight(FontWeight::MEDIUM)
-                .on_click(move |_, _, cx| {
-                    cx.global::<AppState>().compositor.switch_workspace(id);
-                })
+                let is_current = id == current;
+                let base = if is_current {
+                    theme.primary()
+                } else {
+                    gpui::transparent_black()
+                };
+                let hover = if is_current {
+                    mix(base, theme.text(), 0.12)
+                } else {
+                    theme.state_hover(theme.surface_container_high())
+                };
+                let foreground = if is_current {
+                    theme.on_primary()
+                } else {
+                    theme.text_muted()
+                };
+                div()
+                    .id(ElementId::named_usize(
+                        "bar-workspace",
+                        workspace.num.max(0) as usize,
+                    ))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(units(size::BAR_CHIP - 4.0))
+                    .min_w(units(if is_current {
+                        size::BAR_CHIP + 4.0
+                    } else {
+                        size::BAR_CHIP - 4.0
+                    }))
+                    .px(if is_current {
+                        Spacing::Medium.rems()
+                    } else {
+                        Spacing::Small.rems()
+                    })
+                    .rounded_full()
+                    .bg(base)
+                    .text_color(foreground)
+                    .text_size(TextSize::Small.pixels(theme.font_size))
+                    .font_weight(if is_current {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .transitions(|transitions| {
+                        transitions
+                            .bg(motion::fast_cubic())
+                            .text_color(motion::fast_cubic())
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        cx.global::<AppState>().compositor.switch_workspace(id);
+                    })
+                    .child(workspace.num.to_string())
             }))
             .into_any_element()
     }
@@ -525,15 +582,32 @@ impl Bar {
         }
         let battery = snapshot.battery;
         let selected = current == Some(Surface::Applet(AppletKind::ControlCenter));
+        let base = if selected {
+            theme.primary_container()
+        } else {
+            theme.surface_container_high()
+        };
+        let foreground = if selected {
+            theme.on_primary_container()
+        } else {
+            theme.text()
+        };
         let mut chip = Chip::new("bar-control-center")
             .selected(selected)
             .render(theme)
+            .bg(base)
+            .text_color(foreground)
+            .gap(Spacing::Small.rems())
             .children(icons.into_iter().map(|(icon, color)| {
                 svg()
                     .path(icon)
                     .flex_shrink_0()
                     .size(IconSize::Small.rems())
-                    .text_color(if selected { theme.accent() } else { color })
+                    .text_color(if selected {
+                        theme.on_primary_container()
+                    } else {
+                        color
+                    })
             }));
         if let Some(battery) = battery {
             let color = if battery.is_critical() {
@@ -543,7 +617,7 @@ impl Bar {
             } else if battery.is_low() {
                 theme.warning()
             } else if selected {
-                theme.accent()
+                theme.on_primary_container()
             } else {
                 theme.text()
             };
@@ -633,11 +707,11 @@ impl Render for Bar {
             .flex()
             .items_center()
             .justify_between()
-            .px(Spacing::Small.rems())
-            .bg(theme.surface())
+            .px(Spacing::Medium.rems())
+            .bg(theme.surface_container_low())
             .when(!bottom, |bar| bar.border_b_1())
             .when(bottom, |bar| bar.border_t_1())
-            .border_color(theme.border_variant())
+            .border_color(theme.outline_variant())
             .font_family(theme.font_family())
             .text_size(TextSize::Small.pixels(theme.font_size))
             .text_color(theme.text())

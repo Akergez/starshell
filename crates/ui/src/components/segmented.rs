@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use crate::theme::Theme;
-use crate::tokens::{Radius, Spacing, TextSize, motion, size, units};
+use crate::tokens::{Spacing, TextSize, motion, size, units};
 use gpui::{
     App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
@@ -53,9 +53,8 @@ impl SegmentedControl {
 impl RenderOnce for SegmentedControl {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>();
-        let hover = theme.ghost_hover();
-        let active = theme.ghost_active();
-        let inner_radius = units(Radius::Medium.value() - Spacing::XXSmall.value());
+        let hover = theme.state_hover(theme.surface_container_highest());
+        let active = theme.state_pressed(theme.surface_container_highest());
         let segments = self.options.into_iter().enumerate().map(|(index, label)| {
             let selected = self.selected == Some(index);
             let on_select = self.on_select.clone();
@@ -71,16 +70,20 @@ impl RenderOnce for SegmentedControl {
                 .justify_center()
                 .h(units(size::CONTROL - Spacing::XXSmall.value() * 2.0))
                 .px(Spacing::Small.rems())
-                .rounded(inner_radius)
+                .rounded_full()
                 .text_size(TextSize::Small.pixels(theme.font_size))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
                 .bg(if selected {
-                    theme.element_selected()
+                    theme.secondary_container()
                 } else {
                     gpui::transparent_black()
                 })
                 .text_color(if selected {
-                    theme.accent()
+                    theme.on_secondary_container()
                 } else {
                     theme.text_muted()
                 })
@@ -110,8 +113,8 @@ impl RenderOnce for SegmentedControl {
             .w_full()
             .gap(Spacing::XXSmall.rems())
             .p(Spacing::XXSmall.rems())
-            .rounded(Radius::Medium.rems())
-            .bg(theme.background())
+            .rounded_full()
+            .bg(theme.surface_container_highest())
             .when(self.disabled, |control| control.opacity(0.5))
             .children(segments)
     }

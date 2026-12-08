@@ -8,6 +8,10 @@ license = "MIT"
 [workspace.dependencies]
 gpui = { package = "gpui-ce", git = "https://github.com/Akergez/starshell", rev = "69a53eba2a91f15b3d6d43b54b7ee57dcd321f83", features = ["wayland"] }
 gpui_platform = { package = "gpui_ce_platform", git = "https://github.com/Akergez/starshell", rev = "69a53eba2a91f15b3d6d43b54b7ee57dcd321f83", features = ["wayland"] }
+fiber = { git = "https://github.com/Akergez/gpui-mobile-components", branch = "main" }
+gpui-kit = "0.7.0"
+gpui-adaptive-colors = { git = "https://github.com/Akergez/gpui-adaptive-colors", branch = "main" }
+gpui-android-glue = { git = "https://github.com/Akergez/gpui-android-glue", tag = "v0.5.3" }
 
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }

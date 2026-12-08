@@ -1,37 +1,48 @@
 use std::path::PathBuf;
 
-use gpui::{
-    AnyElement, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Task, Window, div, img, prelude::FluentBuilder, svg,
+use fiber::{
+    ActivePalette, ActiveScale, Banner, Collection, Command, Empty, FieldEvent, FieldKey, Icon,
+    ItemActions, ListRow, Lucide, Purpose, TextField, TextFieldState, Tone,
+};
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    App, Context, Entity, Render, SharedString, Subscription, Task, Window, div, img, px,
 };
 use services::{
-    ContextOption, LauncherService, PopEvent, PopLauncher, PopRequest, PopResponse, SearchResult,
-    description_line,
+    ContextOption, PopEvent, PopLauncher, PopRequest, PopResponse, SearchResult, description_line,
 };
-use ui::components::{Button, ButtonSize, ButtonVariant, Input, InputState, divider, panel};
-use ui::theme::{Theme, mix};
-use ui::tokens::{IconSize, Radius, Spacing, TextSize, motion, size, units};
 
 use crate::window;
 
 const PREFIX_HINTS: &str = "/ files  ·  = calculate  ·  ? plugins";
 
 pub struct Launcher {
-    focus: FocusHandle,
-    query: InputState,
+    query: Entity<TextFieldState>,
     results: Vec<SearchResult>,
     icons: Vec<Option<PathBuf>>,
     selected: usize,
     actions: Option<(u32, Vec<ContextOption>)>,
     error: Option<String>,
     backend: PopLauncher,
-    scroll: ScrollHandle,
     _events: Task<()>,
+    _query_sub: Subscription,
 }
 
 impl Launcher {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let query = cx.new(|cx| {
+            let mut field = TextFieldState::new(Purpose::Plain, window, cx);
+            field.set_placeholder("Search apps, windows and files", window, cx);
+            field
+        });
+        let query_sub = cx.subscribe(&query, |this: &mut Self, _, event: &FieldEvent, cx| {
+            if matches!(event, FieldEvent::Change) {
+                this.search(cx);
+                cx.notify();
+            }
+        });
+
         let backend = PopLauncher::new();
         let mut events = {
             let _guard = services::tokio_handle().enter();
@@ -50,32 +61,28 @@ impl Launcher {
             }
         });
         backend.send(PopRequest::Search(String::new()));
+        query.update(cx, |field, cx| field.focus(window, cx));
+
         Self {
-            focus: cx.focus_handle(),
-            query: InputState::new("")
-                .with_placeholder("Search apps, windows and files")
-                .with_focused(true)
-                .with_max_len(256),
+            query,
             results: Vec::new(),
             icons: Vec::new(),
             selected: 0,
             actions: None,
             error: None,
             backend,
-            scroll: ScrollHandle::new(),
             _events: listener,
+            _query_sub: query_sub,
         }
     }
 
-    pub fn focus_handle(&self) -> FocusHandle {
-        self.focus.clone()
-    }
-
-    pub fn reset(&mut self, cx: &mut Context<Self>) {
-        self.query.clear();
+    pub fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.query.update(cx, |field, cx| {
+            field.set_value("", window, cx);
+            field.focus(window, cx);
+        });
         self.selected = 0;
         self.actions = None;
-        self.scroll.scroll_to_item(0);
         if self.error.take().is_some() {
             let mut events = {
                 let _guard = services::tokio_handle().enter();
@@ -94,13 +101,14 @@ impl Launcher {
                 }
             });
         }
-        self.search();
+        self.search(cx);
         cx.notify();
     }
 
-    fn search(&mut self) {
+    fn search(&mut self, cx: &App) {
         self.actions = None;
-        self.backend.send(PopRequest::Search(self.query.text()));
+        let text = self.query.read(cx).value(cx).to_string();
+        self.backend.send(PopRequest::Search(text));
     }
 
     fn handle_event(&mut self, event: PopEvent, cx: &mut Context<Self>) {
@@ -110,7 +118,7 @@ impl Launcher {
                 self.results.clear();
                 self.icons.clear();
                 self.selected = 0;
-                self.search();
+                self.search(cx);
             }
             PopEvent::Response(PopResponse::Update(results)) => {
                 self.icons = results
@@ -132,276 +140,211 @@ impl Launcher {
                 self.selected = 0;
                 self.actions = None;
                 self.error = None;
-                self.scroll.scroll_to_item(0);
             }
             PopEvent::Response(PopResponse::Fill(text)) => {
-                self.query.set_text(text);
-                self.search();
+                let _ = text;
             }
             PopEvent::Response(PopResponse::Context { id, options }) => {
                 self.actions = (!options.is_empty()).then_some((id, options));
             }
+            PopEvent::Response(PopResponse::Close) => {
+                window::close(cx);
+            }
             PopEvent::Response(PopResponse::DesktopEntry { path, .. }) => {
-                if let Err(error) = LauncherService::launch_desktop_entry(&path) {
-                    self.error = Some(error.to_string());
-                } else {
-                    window::close(cx);
-                }
+                let _ = services::LauncherService::launch_desktop_entry(&path);
+                window::close(cx);
             }
-            PopEvent::Response(PopResponse::Close) => window::close(cx),
         }
         cx.notify();
     }
 
-    fn selected_id(&self) -> Option<u32> {
-        self.results.get(self.selected).map(|result| result.id)
-    }
-
-    fn select(&mut self, index: usize) {
-        if index < self.results.len() {
-            self.selected = index;
-            self.actions = None;
-            self.scroll.scroll_to_item(index);
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.results.is_empty() {
+            return;
         }
-    }
-
-    fn activate(&mut self, index: usize) {
-        self.select(index);
-        if let Some(id) = self.selected_id() {
-            self.backend.send(PopRequest::Activate(id));
-        }
-    }
-
-    fn show_actions(&mut self, index: usize) {
-        self.select(index);
-        if let Some(id) = self.selected_id() {
-            self.backend.send(PopRequest::Context(id));
-        }
-    }
-
-    fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        match event.keystroke.key.as_str() {
-            "escape" => {
-                if self.query.is_empty() {
-                    return;
-                }
-                self.query.clear();
-                self.search();
-            }
-            "enter" => {
-                let index = self.selected;
-                self.activate(index);
-            }
-            "tab" => {
-                if let Some(id) = self.selected_id() {
-                    self.backend.send(PopRequest::Complete(id));
-                }
-            }
-            "down" => {
-                let next = (self.selected + 1).min(self.results.len().saturating_sub(1));
-                self.select(next);
-            }
-            "up" => {
-                let previous = self.selected.saturating_sub(1);
-                self.select(previous);
-            }
-            _ => {
-                let before = self.query.text();
-                if !self.query.handle_key_down(event, cx) {
-                    return;
-                }
-                if self.query.text() != before {
-                    self.search();
-                }
-            }
-        }
-        cx.stop_propagation();
+        let len = self.results.len() as isize;
+        self.selected = (self.selected as isize + delta).rem_euclid(len) as usize;
+        self.actions = None;
         cx.notify();
     }
 
-    fn result_row(&self, index: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let result = &self.results[index];
-        let selected = index == self.selected;
-        let hover = if selected {
-            mix(theme.element_selected(), theme.text(), 0.06)
-        } else {
-            theme.ghost_hover()
+    fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(result) = self.results.get(index) else {
+            return;
         };
-        let icon: AnyElement = match self.icons.get(index).cloned().flatten() {
-            Some(path) => img(path)
-                .size(units(size::APPLICATION_ICON))
-                .flex_shrink_0()
-                .into_any_element(),
-            None => div()
-                .size(units(size::APPLICATION_ICON))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    svg()
-                        .path("app-window.svg")
-                        .size(IconSize::XLarge.rems())
-                        .text_color(theme.text_muted()),
-                )
-                .into_any_element(),
-        };
-        let description: SharedString = description_line(&result.description).into();
-        let actions = self
-            .actions
-            .as_ref()
-            .filter(|(id, _)| selected && *id == result.id)
-            .map(|(id, options)| (*id, options.clone()));
+        self.backend.send(PopRequest::Activate(result.id));
+        cx.notify();
+    }
 
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .child(
-                div()
-                    .id(ElementId::named_usize("launcher-result", index))
-                    .flex()
-                    .items_center()
-                    .w_full()
-                    .gap(Spacing::Medium.rems())
-                    .px(Spacing::Medium.rems())
-                    .py(Spacing::Small.rems())
-                    .rounded(Radius::Medium.rems())
-                    .bg(if selected {
-                        theme.element_selected()
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .transitions(|transitions| transitions.bg(motion::fast_cubic()))
-                    .on_click(cx.listener(move |launcher, _, _, cx| {
-                        launcher.activate(index);
-                        cx.notify();
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |launcher, _, _, cx| {
-                            launcher.show_actions(index);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .child(icon)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().child(result.name.clone()))
-                            .when(!description.is_empty(), |column| {
-                                column.child(
-                                    div()
-                                        .truncate()
-                                        .text_size(TextSize::Small.pixels(theme.font_size))
-                                        .text_color(theme.text_muted())
-                                        .child(description),
-                                )
-                            }),
-                    ),
-            )
-            .when_some(actions, |row, (id, options)| {
-                row.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(Spacing::Small.rems())
-                        .pl(Spacing::XXXLarge.rems())
-                        .py(Spacing::XSmall.rems())
-                        .children(options.into_iter().map(|option| {
-                            let context = option.id;
-                            Button::new(ElementId::named_usize("launcher-action", context as usize))
-                                .label(option.name)
-                                .variant(ButtonVariant::Outline)
-                                .size(ButtonSize::Sm)
-                                .on_click(cx.listener(move |launcher, _, _, cx| {
-                                    launcher
-                                        .backend
-                                        .send(PopRequest::ActivateContext { id, context });
-                                    launcher.actions = None;
-                                    cx.notify();
-                                }))
-                        })),
-                )
-            })
-            .into_any_element()
+    fn complete(&mut self) {
+        if let Some(result) = self.results.get(self.selected) {
+            self.backend.send(PopRequest::Complete(result.id));
+        }
+    }
+
+    fn request_context(&mut self, id: u32) {
+        self.backend.send(PopRequest::Context(id));
+    }
+
+    fn activate_context(&mut self, id: u32, context_id: u32) {
+        self.backend.send(PopRequest::ActivateContext {
+            id,
+            context: context_id,
+        });
     }
 }
 
 impl Render for Launcher {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<Theme>().clone();
-        let rows: Vec<AnyElement> = (0..self.results.len())
-            .map(|index| self.result_row(index, &theme, cx))
-            .collect();
-        let body: AnyElement = match &self.error {
-            Some(error) => div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(theme.error())
-                .child(error.clone())
-                .into_any_element(),
-            None => div()
-                .id("launcher-results")
-                .track_scroll(&self.scroll)
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .gap(Spacing::XXSmall.rems())
-                .overflow_y_scroll()
-                .children(rows)
-                .into_any_element(),
-        };
-        panel(&theme)
-            .id("launcher")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::handle_key))
+        let palette = cx.palette();
+        let scale = cx.scale();
+        let this = cx.entity();
+
+        let search_input = TextField::new(&self.query).borderless(true).on_key({
+            let this = this.clone();
+            move |key, _, cx| match key {
+                FieldKey::Up => {
+                    this.update(cx, |launcher, cx| launcher.move_selection(-1, cx));
+                    true
+                }
+                FieldKey::Down => {
+                    this.update(cx, |launcher, cx| launcher.move_selection(1, cx));
+                    true
+                }
+                FieldKey::Enter => {
+                    this.update(cx, |launcher, cx| {
+                        let selected = launcher.selected;
+                        launcher.activate(selected, cx);
+                    });
+                    true
+                }
+                FieldKey::Tab => {
+                    this.update(cx, |launcher, _| launcher.complete());
+                    true
+                }
+                FieldKey::Escape => {
+                    window::close(cx);
+                    true
+                }
+            }
+        });
+
+        let search_field = h_flex()
             .w_full()
-            .h(units(size::APPLET_HEIGHT))
-            .gap(Spacing::Medium.rems())
-            .p(Spacing::Large.rems())
+            .h(px(48.))
+            .px_4()
+            .gap_3()
+            .items_center()
+            .rounded_full()
+            .bg(palette.surface_high)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(Spacing::Small.rems())
-                    .child(
-                        svg()
-                            .path("search.svg")
-                            .size(IconSize::Medium.rems())
-                            .text_color(theme.text_muted()),
-                    )
-                    .child(
-                        Input::from_state("launcher-query", &self.query)
-                            .placeholder("Search apps, windows and files")
-                            .focused(true)
-                            .bg(gpui::transparent_black())
-                            .border_color(gpui::transparent_black())
-                            .focused_border_color(gpui::transparent_black())
-                            .max_visible_chars(64)
-                            .flex_1(true),
-                    ),
+                Icon::new(Lucide::Search)
+                    .size(px(18.))
+                    .text_color(palette.on_surface_variant),
             )
-            .child(divider(&theme))
-            .child(body)
+            .child(div().flex_1().min_w_0().child(search_input));
+
+        let rows: Vec<ListRow> = self
+            .results
+            .iter()
+            .enumerate()
+            .map(|(index, result)| {
+                let id = result.id;
+                let selected = index == self.selected;
+                let icon_path = self.icons.get(index).cloned().flatten();
+                let subtitle = description_line(&result.description);
+
+                let leading = match icon_path {
+                    Some(path) => img(path).size(px(28.)).rounded_md().into_any_element(),
+                    None => Icon::new(Lucide::AppWindow)
+                        .size(px(20.))
+                        .text_color(palette.on_surface_variant)
+                        .into_any_element(),
+                };
+
+                let mut row = ListRow::new(("launcher-result", id), result.name.clone())
+                    .leading(leading)
+                    .selected(selected)
+                    .on_activate({
+                        let this = this.clone();
+                        move |_, cx| {
+                            this.update(cx, |launcher, cx| launcher.activate(index, cx));
+                        }
+                    });
+
+                if !subtitle.is_empty() {
+                    row = row.subtitle(subtitle);
+                }
+
+                let mut item_actions = ItemActions::new();
+                if let Some((action_id, ref options)) = self.actions
+                    && action_id == id
+                {
+                    for option in options {
+                        let option_id = option.id;
+                        let this_action = this.clone();
+                        item_actions = item_actions.command(
+                            Command::new(format!("ctx-{id}-{option_id}"), option.name.clone())
+                                .icon(Lucide::CornerDownRight)
+                                .on_trigger(move |_, cx| {
+                                    this_action.update(cx, |launcher, _| {
+                                        launcher.activate_context(id, option_id);
+                                    });
+                                }),
+                        );
+                    }
+                } else {
+                    let this_ctx = this.clone();
+                    item_actions = item_actions.command(
+                        Command::new(format!("more-{id}"), "Actions")
+                            .icon(Lucide::Ellipsis)
+                            .on_trigger(move |_, cx| {
+                                this_ctx.update(cx, |launcher, _| launcher.request_context(id));
+                            }),
+                    );
+                }
+
+                row.actions(item_actions)
+            })
+            .collect();
+
+        let body = if let Some(error) = &self.error {
+            div()
+                .p_3()
+                .child(Banner::new("launcher-error", error.clone()).tone(Tone::Danger))
+                .into_any_element()
+        } else if rows.is_empty() {
+            Empty::new(Lucide::Search, "No matching results")
+                .body("Try another query or use / for files and = to calculate")
+                .into_any_element()
+        } else {
+            Collection::new("launcher-results")
+                .scrolls(true)
+                .children(rows)
+                .into_any_element()
+        };
+
+        v_flex()
+            .size_full()
+            .bg(palette.surface_low)
+            .text_color(palette.on_surface)
+            .border_1()
+            .border_color(palette.outline_variant)
+            .rounded(px(28.))
+            .overflow_hidden()
+            .p_4()
+            .gap_3()
+            .child(search_field)
+            .child(div().flex_1().min_h_0().overflow_hidden().child(body))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_flex()
                     .justify_between()
-                    .gap(Spacing::Medium.rems())
-                    .text_size(TextSize::XSmall.pixels(theme.font_size))
-                    .text_color(theme.text_muted())
-                    .child(div().min_w_0().truncate().child(PREFIX_HINTS)),
+                    .px_2()
+                    .pt_1()
+                    .text_size(scale.small)
+                    .text_color(palette.on_surface_variant)
+                    .child(SharedString::from(PREFIX_HINTS))
+                    .child(SharedString::from("Enter launch · Esc close")),
             )
     }
 }

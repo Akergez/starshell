@@ -1,9 +1,8 @@
 use crate::theme::{Theme, mix};
 use crate::tokens::{IconSize, Radius, Spacing, TextSize, motion, size, units};
 use gpui::{
-    App, ClickEvent, ColorExt, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Rems, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    svg,
+    App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Rems, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, svg,
 };
 
 pub type ClickListener = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -70,54 +69,57 @@ fn colors(theme: &Theme, variant: ButtonVariant, selected: bool) -> Colors {
     let transparent = gpui::transparent_black();
     let ghost = |foreground: Hsla| Colors {
         background: transparent,
-        hover: theme.ghost_hover(),
-        active: theme.ghost_active(),
+        hover: theme.state_hover(theme.surface_container_high()),
+        active: theme.state_pressed(theme.surface_container_high()),
         foreground,
         border: transparent,
     };
     if selected {
-        let background = theme.element_selected();
+        let background = theme.secondary_container();
         return Colors {
             background,
-            hover: mix(background, theme.text(), 0.06),
-            active: mix(background, theme.text(), 0.12),
-            foreground: theme.accent(),
+            hover: theme.state_hover(background),
+            active: theme.state_pressed(background),
+            foreground: theme.on_secondary_container(),
             border: transparent,
         };
     }
     match variant {
         ButtonVariant::Primary => {
-            let background = theme.accent();
+            let background = theme.primary();
             Colors {
                 background,
-                hover: mix(background, theme.text(), 0.15),
-                active: mix(background, theme.background(), 0.15),
-                foreground: theme.on_accent(),
+                hover: mix(background, theme.text(), 0.12),
+                active: mix(background, theme.background(), 0.14),
+                foreground: theme.on_primary(),
                 border: transparent,
             }
         }
         ButtonVariant::Secondary => {
-            let background = theme.elevated();
+            let background = theme.secondary_container();
             Colors {
                 background,
-                hover: theme.ghost_hover(),
-                active: theme.ghost_active(),
-                foreground: theme.text(),
+                hover: theme.state_hover(background),
+                active: theme.state_pressed(background),
+                foreground: theme.on_secondary_container(),
                 border: transparent,
             }
         }
         ButtonVariant::Outline => Colors {
-            border: theme.border_variant(),
+            border: theme.outline_variant(),
             ..ghost(theme.text())
         },
         ButtonVariant::Ghost => ghost(theme.text()),
-        ButtonVariant::Danger => Colors {
-            background: theme.error().opacity(0.12),
-            hover: theme.error().opacity(0.2),
-            active: theme.error().opacity(0.28),
-            foreground: theme.error(),
-            border: transparent,
-        },
+        ButtonVariant::Danger => {
+            let background = theme.error_container();
+            Colors {
+                background,
+                hover: theme.state_hover(background),
+                active: theme.state_pressed(background),
+                foreground: theme.on_error_container(),
+                border: transparent,
+            }
+        }
     }
 }
 
@@ -245,7 +247,7 @@ impl RenderOnce for Button {
                     .text_color(motion::fast_cubic())
             });
 
-        element = if self.pill {
+        element = if self.pill || !self.selected {
             element.rounded_full()
         } else {
             element.rounded(Radius::Medium.rems())
@@ -402,7 +404,7 @@ impl RenderOnce for IconButton {
             .transitions(|transitions| transitions.bg(motion::fast_cubic()))
             .child(svg().path(self.icon).size(icon_size).text_color(foreground));
 
-        element = if self.shape_circle {
+        element = if self.shape_circle || !self.selected {
             element.rounded_full()
         } else {
             element.rounded(Radius::Medium.rems())
@@ -467,9 +469,9 @@ mod tests {
     fn selected_buttons_use_the_selection_role() {
         let theme = Theme::default();
         let selected = colors(&theme, ButtonVariant::Ghost, true);
-        assert_eq!(selected.background, theme.element_selected());
-        assert_eq!(selected.foreground, theme.accent());
+        assert_eq!(selected.background, theme.secondary_container());
+        assert_eq!(selected.foreground, theme.on_secondary_container());
         let outline = colors(&theme, ButtonVariant::Outline, false);
-        assert_eq!(outline.border, theme.border_variant());
+        assert_eq!(outline.border, theme.outline_variant());
     }
 }

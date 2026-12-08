@@ -1,9 +1,9 @@
 mod view;
 mod window;
 
-use assets::Assets;
-use gpui::{App, QuitMode};
-use gpui_platform::application;
+use fiber::InputMode;
+use gpui_adaptive_colors::{Color, Options};
+use gpui_kit::{App, QuitMode};
 use services::IpcCommand;
 
 const SOCKET_NAME: &str = "starshell-launcher";
@@ -57,14 +57,16 @@ fn run() {
         return;
     };
 
-    application()
-        .with_assets(Assets {})
+    let seed = Color::from_u32(window::read_shell_accent_seed());
+
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::AllAssets)
         .with_quit_mode(QuitMode::Explicit)
-        .run(|cx| {
-            if let Err(error) = cx.text_system().add_fonts(assets::load_fonts()) {
-                services::log_error!("Launcher", "Failed to load fonts: {error}");
-            }
-            cx.set_global(ui::theme::theme_manager::ThemeManager::load_current());
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            gpui_adaptive_colors::init(Options::new(seed).source(seed), cx);
+            gpui_android_glue::init(cx);
+            fiber::init(InputMode::Pointer, cx);
             window::init(cx);
             handle_commands(cx);
             ipc_subscriber.start();

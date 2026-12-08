@@ -9,9 +9,11 @@ name = "starshell-launcher"
 path = "src/main.rs"
 
 [dependencies]
-gpui.workspace = true
-gpui_platform.workspace = true
+fiber.workspace = true
+gpui-kit.workspace = true
+gpui-adaptive-colors.workspace = true
+gpui-android-glue.workspace = true
+services = { path = "../services", default-features = false }
 tokio.workspace = true
-assets.workspace = true
-ui = { path = "../ui" }
-services = { path = "../services" }
+dirs.workspace = true
+toml.workspace = true

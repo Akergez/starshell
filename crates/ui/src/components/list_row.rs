@@ -85,23 +85,30 @@ impl RenderOnce for ListRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>();
         let background = if self.selected {
-            theme.element_selected()
+            theme.secondary_container()
         } else {
             gpui::transparent_black()
         };
         let base = if self.selected {
-            theme.element_selected()
+            theme.secondary_container()
         } else {
-            theme.elevated()
+            theme.surface_container_high()
         };
-        let hover = if self.selected {
-            mix(base, theme.text(), 0.06)
+        let hover = theme.state_hover(base);
+        let active = theme.state_pressed(base);
+        let title_color = if self.selected {
+            theme.on_secondary_container()
         } else {
-            theme.ghost_hover()
+            theme.text()
         };
-        let active = mix(hover, theme.text(), 0.08);
         let status_color = if self.status_accent {
-            theme.accent()
+            theme.primary()
+        } else if self.selected {
+            mix(
+                theme.on_secondary_container(),
+                theme.secondary_container(),
+                0.25,
+            )
         } else {
             theme.text_muted()
         };
@@ -115,7 +122,7 @@ impl RenderOnce for ListRow {
             .w_full()
             .min_w_0()
             .gap(Spacing::Medium.rems())
-            .px(Spacing::Medium.rems())
+            .px(Spacing::Large.rems())
             .py(Spacing::Small.rems())
             .rounded(Radius::Medium.rems())
             .bg(background)
@@ -132,7 +139,13 @@ impl RenderOnce for ListRow {
                         .path(icon)
                         .flex_shrink_0()
                         .size(IconSize::Small.rems())
-                        .text_color(self.icon_color.unwrap_or_else(|| theme.text_muted())),
+                        .text_color(self.icon_color.unwrap_or_else(|| {
+                            if self.selected {
+                                theme.on_secondary_container()
+                            } else {
+                                theme.text_muted()
+                            }
+                        })),
                 )
             })
             .child(
@@ -145,7 +158,7 @@ impl RenderOnce for ListRow {
                         div()
                             .truncate()
                             .text_size(small_text)
-                            .text_color(theme.text())
+                            .text_color(title_color)
                             .child(self.title),
                     )
                     .when_some(self.status, |column, status| {

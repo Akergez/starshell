@@ -85,7 +85,7 @@ pub fn render_card(
                         )
                         .child(
                             div()
-                                .font_weight(FontWeight::MEDIUM)
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .truncate()
                                 .child(item.summary.clone()),
                         )
@@ -126,7 +126,7 @@ pub fn render_card(
                                     index,
                                 ))
                                 .label(label)
-                                .variant(ButtonVariant::Outline)
+                                .variant(ButtonVariant::Secondary)
                                 .size(ButtonSize::Sm)
                                 .on_click(move |_, _, cx| {
                                     if key == REPLY_ACTION {

@@ -2,8 +2,8 @@ use crate::components::button::ClickListener;
 use crate::theme::{Theme, mix};
 use crate::tokens::{IconSize, Radius, Spacing, TextSize, motion, size, units};
 use gpui::{
-    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, svg,
 };
 
@@ -72,6 +72,8 @@ impl Tile {
 pub struct TileColors {
     pub background: Hsla,
     pub border: Hsla,
+    pub title: Hsla,
+    pub status: Hsla,
     pub icon: Hsla,
     pub chevron: Hsla,
 }
@@ -79,22 +81,38 @@ pub struct TileColors {
 pub fn tile_colors(theme: &Theme, active: bool, expanded: bool) -> TileColors {
     TileColors {
         background: if active {
-            theme.element_selected()
+            theme.primary_container()
         } else {
-            theme.elevated()
+            theme.surface_container_high()
         },
         border: if expanded {
-            theme.accent()
+            theme.primary()
         } else {
             gpui::transparent_black()
         },
+        title: if active {
+            theme.on_primary_container()
+        } else {
+            theme.text()
+        },
+        status: if active {
+            mix(
+                theme.on_primary_container(),
+                theme.primary_container(),
+                0.28,
+            )
+        } else {
+            theme.text_muted()
+        },
         icon: if active {
-            theme.accent()
+            theme.on_primary_container()
         } else {
             theme.text_muted()
         },
         chevron: if expanded {
-            theme.accent()
+            theme.primary()
+        } else if active {
+            theme.on_primary_container()
         } else {
             theme.text_muted()
         },
@@ -127,7 +145,12 @@ impl RenderOnce for Tile {
         } else {
             (self.on_toggle.or(self.on_expand), None)
         };
-        let inner_radius = units(Radius::Large.value() - Spacing::Hairline.value());
+        let outer_radius = if self.active && !self.expanded {
+            Radius::XLarge.value()
+        } else {
+            Radius::Large.value()
+        };
+        let inner_radius = units(outer_radius - Spacing::Hairline.value());
 
         let body = zone(
             (self.id.clone(), "body").into(),
@@ -158,7 +181,12 @@ impl RenderOnce for Tile {
                     div()
                         .truncate()
                         .text_size(TextSize::Default.pixels(theme.font_size))
-                        .text_color(theme.text())
+                        .font_weight(if self.active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(colors.title)
                         .child(self.title),
                 )
                 .when(!self.status.is_empty(), |column| {
@@ -166,7 +194,7 @@ impl RenderOnce for Tile {
                         div()
                             .truncate()
                             .text_size(TextSize::Small.pixels(theme.font_size))
-                            .text_color(theme.text_muted())
+                            .text_color(colors.status)
                             .child(self.status),
                     )
                 }),
@@ -181,7 +209,7 @@ impl RenderOnce for Tile {
             .min_w_0()
             .min_h(units(size::TILE))
             .overflow_hidden()
-            .rounded(Radius::Large.rems())
+            .rounded(units(outer_radius))
             .border_1()
             .border_color(colors.border)
             .bg(colors.background)
@@ -234,14 +262,14 @@ mod tests {
     fn tile_states_map_to_palette_roles() {
         let theme = Theme::default();
         let idle = tile_colors(&theme, false, false);
-        assert_eq!(idle.background, theme.elevated());
+        assert_eq!(idle.background, theme.surface_container_high());
         assert_eq!(idle.icon, theme.text_muted());
         assert_eq!(idle.border, gpui::transparent_black());
         let active = tile_colors(&theme, true, false);
-        assert_eq!(active.background, theme.element_selected());
-        assert_eq!(active.icon, theme.accent());
+        assert_eq!(active.background, theme.primary_container());
+        assert_eq!(active.icon, theme.on_primary_container());
         let expanded = tile_colors(&theme, false, true);
-        assert_eq!(expanded.border, theme.accent());
-        assert_eq!(expanded.chevron, theme.accent());
+        assert_eq!(expanded.border, theme.primary());
+        assert_eq!(expanded.chevron, theme.primary());
     }
 }

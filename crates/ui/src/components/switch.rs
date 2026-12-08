@@ -47,14 +47,24 @@ impl Switch {
 impl RenderOnce for Switch {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>();
-        let (track, knob) = if self.checked {
-            (theme.accent(), theme.on_accent())
+        let (track, border, knob, knob_size) = if self.checked {
+            (
+                theme.primary(),
+                theme.primary(),
+                theme.on_primary(),
+                size::SWITCH_KNOB,
+            )
         } else {
-            (theme.border_variant(), theme.text_muted())
+            (
+                theme.surface_container_highest(),
+                theme.outline(),
+                theme.outline(),
+                size::SWITCH_KNOB - 4.0,
+            )
         };
-        let hover = mix(track, theme.text(), 0.1);
-        let inset = (size::SWITCH_HEIGHT - size::SWITCH_KNOB) / 2.0;
-        let travel = size::SWITCH_WIDTH - size::SWITCH_KNOB - inset * 2.0;
+        let hover = mix(track, theme.text(), 0.08);
+        let inset = (size::SWITCH_HEIGHT - knob_size) / 2.0;
+        let travel = size::SWITCH_WIDTH - knob_size - inset * 2.0;
 
         let mut element = div()
             .id(self.id.clone())
@@ -65,18 +75,24 @@ impl RenderOnce for Switch {
             .h(units(size::SWITCH_HEIGHT))
             .px(units(inset))
             .rounded_full()
+            .border_1()
+            .border_color(border)
             .bg(track)
-            .transitions(|transitions| transitions.bg(motion::fast_cubic()))
+            .transitions(|transitions| {
+                transitions
+                    .bg(motion::fast_cubic())
+                    .border_color(motion::fast_cubic())
+            })
             .child(
                 div()
                     .id((self.id, "knob"))
-                    .size(units(size::SWITCH_KNOB))
+                    .size(units(knob_size))
                     .rounded_full()
                     .bg(knob)
                     .ml(units(if self.checked { travel } else { 0.0 }))
                     .transitions(|transitions| {
                         transitions
-                            .ml(motion::fast_cubic())
+                            .ml(motion::expressive_spatial())
                             .bg(motion::fast_cubic())
                     }),
             );

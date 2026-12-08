@@ -57,17 +57,27 @@ pub fn render(
         .w_full()
         .gap(Spacing::Small.rems())
         .child(
-            svg()
-                .path(icon)
-                .flex_shrink_0()
-                .size(IconSize::Medium.rems())
-                .text_color(color),
-        )
-        .child(
             div()
-                .flex_shrink_0()
-                .font_weight(FontWeight::MEDIUM)
-                .child(title),
+                .flex()
+                .items_center()
+                .gap(Spacing::Small.rems())
+                .px(Spacing::Medium.rems())
+                .py(Spacing::XSmall.rems())
+                .rounded_full()
+                .bg(theme.surface_container_high())
+                .child(
+                    svg()
+                        .path(icon)
+                        .flex_shrink_0()
+                        .size(IconSize::Medium.rems())
+                        .text_color(color),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                ),
         )
         .child(
             div()
@@ -80,16 +90,19 @@ pub fn render(
         )
         .child(
             IconButton::new("wallpapers-button", "wallpaper.svg")
+                .variant(ButtonVariant::Secondary)
                 .tooltip("Wallpapers")
                 .on_click(|_, _, cx| Shell::replace(Surface::Applet(AppletKind::Wallpapers), cx)),
         )
         .child(
             IconButton::new("settings-button", "settings.svg")
+                .variant(ButtonVariant::Secondary)
                 .tooltip("Settings")
                 .on_click(|_, _, cx| Shell::open_settings(cx)),
         )
         .child(
             IconButton::new("power-button", "power.svg")
+                .variant(ButtonVariant::Secondary)
                 .selected(expanded == Some(Expanded::Power))
                 .tooltip("Power")
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_expanded(Expanded::Power, cx))),
@@ -120,20 +133,23 @@ impl PowerAction {
 }
 
 pub fn power_actions(theme: &Theme, _cx: &mut Context<ControlCenter>) -> AnyElement {
-    let action =
-        |id: &'static str, icon: &'static str, label: &'static str, action: PowerAction| {
-            div().flex_1().min_w_0().child(
-                Button::new(id)
-                    .icon(icon)
-                    .label(label)
-                    .variant(ButtonVariant::Outline)
-                    .w_full(true)
-                    .on_click(move |_, _, cx| {
-                        Shell::close(cx);
-                        action.run();
-                    }),
-            )
-        };
+    let action = |id: &'static str,
+                  icon: &'static str,
+                  label: &'static str,
+                  variant: ButtonVariant,
+                  action: PowerAction| {
+        div().flex_1().min_w_0().child(
+            Button::new(id)
+                .icon(icon)
+                .label(label)
+                .variant(variant)
+                .w_full(true)
+                .on_click(move |_, _, cx| {
+                    Shell::close(cx);
+                    action.run();
+                }),
+        )
+    };
     div()
         .flex()
         .w_full()
@@ -143,18 +159,21 @@ pub fn power_actions(theme: &Theme, _cx: &mut Context<ControlCenter>) -> AnyElem
             "power-sleep",
             "moon.svg",
             "Sleep",
+            ButtonVariant::Secondary,
             PowerAction::Sleep,
         ))
         .child(action(
             "power-reboot",
             "rotate-ccw.svg",
             "Reboot",
+            ButtonVariant::Secondary,
             PowerAction::Reboot,
         ))
         .child(action(
             "power-off",
             "power.svg",
             "Power off",
+            ButtonVariant::Danger,
             PowerAction::PowerOff,
         ))
         .into_any_element()

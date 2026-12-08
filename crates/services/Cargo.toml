@@ -8,8 +8,12 @@ license.workspace = true
 name = "services"
 path = "src/services.rs"
 
+[features]
+default = ["gpui-shell"]
+gpui-shell = ["dep:gpui"]
+
 [dependencies]
-gpui = { workspace = true }
+gpui = { workspace = true, optional = true }
 tokio = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }

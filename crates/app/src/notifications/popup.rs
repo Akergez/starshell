@@ -12,7 +12,7 @@ use gpui::{
 use services::{BarEdge, NotificationItem, NotificationStore};
 use ui::components::fade_in;
 use ui::theme::Theme;
-use ui::tokens::{Spacing, size, units_to_pixels};
+use ui::tokens::{Radius, Spacing, size, units_to_pixels};
 
 use crate::applets::AppletKind;
 use crate::shell::{Placement, Shell, Surface};
@@ -144,22 +144,25 @@ impl Render for NotificationPopup {
                 cx,
             );
         })
-        .bg(theme.surface())
+        .bg(theme.surface_container_low())
         .border_1()
-        .border_color(theme.border_variant())
+        .border_color(theme.outline_variant())
+        .rounded(Radius::XLarge.rems())
         .font_family(theme.font_family())
         .text_size(theme.font_size())
         .text_color(theme.text());
 
         div()
             .id("notification-popup")
+            .flex()
+            .flex_col()
             .w(width)
             .on_hover(|hovered, _, _| NotificationStore::global().set_hovered(*hovered))
             .child(fade_in(("notification-popup", item.id as usize), card))
             .child(
                 canvas(
                     move |bounds, window, _| {
-                        let measured = bounds.origin.y.max(px(0.0)).ceil();
+                        let measured = (bounds.origin.y.max(px(0.0)) + px(2.0)).ceil();
                         if measured > px(0.0) && (measured - height.get()).abs() >= px(1.0) {
                             height.set(measured);
                             window.on_next_frame(move |window, _| {

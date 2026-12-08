@@ -2,7 +2,7 @@ use crate::theme::Theme;
 use crate::tokens::{Radius, Spacing, TextSize, motion, units};
 use gpui::{
     Animation, AnimationExt, Div, ElementId, FontWeight, IntoElement, ParentElement, SharedString,
-    Styled, div, ease_out_quint,
+    Styled, div,
 };
 
 pub fn panel(theme: &Theme) -> Div {
@@ -11,9 +11,9 @@ pub fn panel(theme: &Theme) -> Div {
         .flex_col()
         .gap(Spacing::Large.rems())
         .p(Spacing::XLarge.rems())
-        .bg(theme.surface())
+        .bg(theme.surface_container_low())
         .border_1()
-        .border_color(theme.border_variant())
+        .border_color(theme.outline_variant())
         .rounded(Radius::XLarge.rems())
         .text_color(theme.text())
         .font_family(theme.font_family())
@@ -25,8 +25,8 @@ pub fn card(theme: &Theme) -> Div {
         .flex()
         .flex_col()
         .gap(Spacing::Small.rems())
-        .p(Spacing::Medium.rems())
-        .bg(theme.elevated())
+        .p(Spacing::Large.rems())
+        .bg(theme.surface_container_high())
         .rounded(Radius::Large.rems())
 }
 
@@ -35,7 +35,7 @@ pub fn divider(theme: &Theme) -> Div {
         .flex_shrink_0()
         .w_full()
         .h(Spacing::Hairline.rems())
-        .bg(theme.border_variant())
+        .bg(theme.outline_variant())
 }
 
 pub fn vertical_divider(theme: &Theme) -> Div {
@@ -43,7 +43,7 @@ pub fn vertical_divider(theme: &Theme) -> Div {
         .flex_shrink_0()
         .h_full()
         .w(Spacing::Hairline.rems())
-        .bg(theme.border_variant())
+        .bg(theme.outline_variant())
 }
 
 pub fn caption(theme: &Theme, text: impl Into<SharedString>) -> Div {
@@ -56,17 +56,19 @@ pub fn caption(theme: &Theme, text: impl Into<SharedString>) -> Div {
 }
 
 pub fn section_label(theme: &Theme, text: impl Into<SharedString>) -> Div {
-    caption(theme, text).font_weight(FontWeight::MEDIUM)
+    caption(theme, text)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.primary())
 }
 
 pub fn reveal(id: impl Into<ElementId>, content: impl IntoElement) -> impl IntoElement {
     let offset = Spacing::Medium.value();
     div().child(content).with_animation(
         id,
-        Animation::new(motion::FAST).with_easing(ease_out_quint()),
+        Animation::new(motion::EXPRESSIVE_SPATIAL).with_easing(motion::ease_out_back),
         move |element, progress| {
             element
-                .opacity(progress)
+                .opacity(progress.clamp(0.0, 1.0))
                 .relative()
                 .top(units(-offset * (1.0 - progress)))
         },
@@ -74,9 +76,15 @@ pub fn reveal(id: impl Into<ElementId>, content: impl IntoElement) -> impl IntoE
 }
 
 pub fn fade_in(id: impl Into<ElementId>, content: impl IntoElement) -> impl IntoElement {
-    div().size_full().child(content).with_animation(
+    let offset = Spacing::XSmall.value();
+    div().w_full().child(content).with_animation(
         id,
         Animation::new(motion::APPEAR).with_easing(motion::ease_out_cubic),
-        |element, progress| element.opacity(progress),
+        move |element, progress| {
+            element
+                .opacity(progress)
+                .relative()
+                .top(units(-offset * (1.0 - progress)))
+        },
     )
 }

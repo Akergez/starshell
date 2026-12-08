@@ -4,6 +4,7 @@ pub mod clipboard;
 pub mod compositor;
 pub mod config;
 pub mod dbus_util;
+#[cfg(feature = "gpui-shell")]
 pub mod display_targets;
 pub mod emoji;
 pub mod icons;
@@ -41,6 +42,7 @@ pub use config::{
     AppConfig, BarConfig, BarEdge, BarLayout, BarModule, ConfigService, Defaults, LockScreenConfig,
     LockscreenConfig, MprisConfig, UIConfig, UiConfig,
 };
+#[cfg(feature = "gpui-shell")]
 pub use display_targets::{
     DisplayCandidate, DisplayFailures, DisplayKey, DisplayTarget, display_target, display_targets,
     primary_display_target,
