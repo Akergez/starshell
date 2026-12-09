@@ -1,6 +1,7 @@
 pub mod animator;
 pub mod templates;
 pub mod theme_manager;
+use adaptive_colors::{Color as AdaptiveColor, Scheme, Seed, Variant};
 use gpui::{Hsla, Pixels, Rgba, SharedString, hsla_to_rgba, px, rgb_to_hsla};
 use serde::{Deserialize, Serialize};
 pub use templates::{
@@ -52,79 +53,64 @@ pub enum ThemeMode {
     Dark,
 }
 
-struct Tone {
-    hue_shift: f32,
-    saturation: f32,
-    lightness: f32,
-}
-
-const fn tone(hue_shift: f32, saturation: f32, lightness: f32) -> Tone {
-    Tone {
-        hue_shift,
-        saturation,
-        lightness,
-    }
-}
-
-struct Tones {
-    background: Tone,
-    surface: Tone,
-    elevated: Tone,
-    hover: Tone,
-    border: Tone,
-    text: Tone,
-    muted: Tone,
-    accent: Tone,
-    on_accent: Tone,
-    selection: Tone,
-    warning: Tone,
-    error: Tone,
-    success: Tone,
-}
-
-const DARK_TONES: Tones = Tones {
-    background: tone(0.0, 0.08, 0.066),
-    surface: tone(0.0, 0.08, 0.103),
-    elevated: tone(0.0, 0.09, 0.145),
-    hover: tone(0.0, 0.11, 0.19),
-    border: tone(0.0, 0.09, 0.255),
-    text: tone(0.0, 0.10, 0.94),
-    muted: tone(0.0, 0.08, 0.66),
-    accent: tone(0.0, 1.0, 0.72),
-    on_accent: tone(0.0, 0.55, 0.105),
-    selection: tone(0.0, 0.34, 0.19),
-    warning: tone(-175.0, 0.82, 0.70),
-    error: tone(140.0, 0.70, 0.74),
-    success: tone(-80.0, 0.50, 0.66),
-};
-
-const LIGHT_TONES: Tones = Tones {
-    background: tone(0.0, 0.08, 0.955),
-    surface: tone(0.0, 0.08, 0.99),
-    elevated: tone(0.0, 0.09, 0.935),
-    hover: tone(0.0, 0.11, 0.885),
-    border: tone(0.0, 0.09, 0.82),
-    text: tone(0.0, 0.10, 0.12),
-    muted: tone(0.0, 0.07, 0.40),
-    accent: tone(0.0, 0.90, 0.45),
-    on_accent: tone(0.0, 0.40, 0.98),
-    selection: tone(0.0, 0.48, 0.885),
-    warning: tone(-175.0, 0.80, 0.38),
-    error: tone(140.0, 0.65, 0.45),
-    success: tone(-80.0, 0.55, 0.33),
-};
-
 impl Default for Theme {
     fn default() -> Self {
         Self::from_accent(&Color::from(DEFAULT_ACCENT), true)
     }
 }
 
+fn adaptive_color_from_hex(hex: &str) -> AdaptiveColor {
+    AdaptiveColor::parse_hex(hex).unwrap_or(AdaptiveColor::from_u32(0x70B8FF))
+}
+
+fn color_from_adaptive(c: AdaptiveColor) -> Color {
+    Color::new(c.to_hex().to_uppercase())
+}
+
+fn hsla_from_adaptive(c: AdaptiveColor) -> Hsla {
+    rgb_to_hsla(Rgba::new(
+        c.red() as f32 / 255.0,
+        c.green() as f32 / 255.0,
+        c.blue() as f32 / 255.0,
+        1.0,
+    ))
+}
+
+fn scheme_for(accent: &Color, dark: bool) -> Scheme {
+    let seed = Seed::Color(adaptive_color_from_hex(&accent.hex));
+    Scheme::new(&seed, Variant::TonalSpot, 0.0, dark)
+}
+
 impl Theme {
     pub fn from_accent(accent: &Color, dark: bool) -> Self {
-        let hue = accent.to_hsla().hue.into_positive_degrees();
-        let tones = if dark { &DARK_TONES } else { &LIGHT_TONES };
-        let color = |tone: &Tone| hsl_color(hue + tone.hue_shift, tone.saturation, tone.lightness);
+        let scheme = scheme_for(accent, dark);
+        let (background, surface, elevated, hover) = if dark {
+            (
+                scheme.surface_container_lowest(),
+                scheme.surface_container(),
+                scheme.surface_container_high(),
+                scheme.surface_container_highest(),
+            )
+        } else {
+            (
+                scheme.surface(),
+                scheme.surface_container_lowest(),
+                scheme.surface_container_high(),
+                scheme.surface_container_highest(),
+            )
+        };
+        let warning_hue = 38.0;
+        let success_hue = 142.0;
+        let warning = if dark {
+            hsl_color(warning_hue, 0.82, 0.70)
+        } else {
+            hsl_color(warning_hue, 0.80, 0.38)
+        };
+        let success = if dark {
+            hsl_color(success_hue, 0.55, 0.66)
+        } else {
+            hsl_color(success_hue, 0.55, 0.33)
+        };
         Theme {
             mode: if dark {
                 ThemeMode::Dark
@@ -134,19 +120,19 @@ impl Theme {
             light_mode_mix: None,
             font_family: default_font_family(),
             font_size: default_font_size(),
-            background_color: color(&tones.background),
-            background_color_alt: color(&tones.surface),
-            surface_color: color(&tones.elevated),
-            foreground_color: color(&tones.text),
-            foreground_color_muted: color(&tones.muted),
-            accent_color: color(&tones.accent),
-            red_color: color(&tones.error),
-            green_color: color(&tones.success),
-            warning_color: Some(color(&tones.warning)),
-            hover_color: Some(color(&tones.hover)),
-            border_color: Some(color(&tones.border)),
-            selection_color: Some(color(&tones.selection)),
-            on_accent_color: Some(color(&tones.on_accent)),
+            background_color: color_from_adaptive(background),
+            background_color_alt: color_from_adaptive(surface),
+            surface_color: color_from_adaptive(elevated),
+            foreground_color: color_from_adaptive(scheme.on_surface()),
+            foreground_color_muted: color_from_adaptive(scheme.on_surface_variant()),
+            accent_color: color_from_adaptive(scheme.primary()),
+            red_color: color_from_adaptive(scheme.error()),
+            green_color: success,
+            warning_color: Some(warning),
+            hover_color: Some(color_from_adaptive(hover)),
+            border_color: Some(color_from_adaptive(scheme.outline_variant())),
+            selection_color: Some(color_from_adaptive(scheme.secondary_container())),
+            on_accent_color: Some(color_from_adaptive(scheme.on_primary())),
         }
     }
 
@@ -279,16 +265,16 @@ impl Theme {
         on_accent
     }
 
+    fn m3_scheme(&self) -> Scheme {
+        scheme_for(&self.accent_color, self.is_dark())
+    }
+
     pub fn is_dark(&self) -> bool {
         self.mode == ThemeMode::Dark
     }
 
     pub fn surface_container_lowest(&self) -> Hsla {
-        if self.is_dark() {
-            mix(self.background(), gpui::black(), 0.25)
-        } else {
-            mix(self.surface(), gpui::white(), 0.5)
-        }
+        hsla_from_adaptive(self.m3_scheme().surface_container_lowest())
     }
 
     pub fn surface_container_low(&self) -> Hsla {
@@ -296,7 +282,7 @@ impl Theme {
     }
 
     pub fn surface_container(&self) -> Hsla {
-        mix(self.surface(), self.elevated(), 0.5)
+        hsla_from_adaptive(self.m3_scheme().surface_container())
     }
 
     pub fn surface_container_high(&self) -> Hsla {
@@ -304,11 +290,7 @@ impl Theme {
     }
 
     pub fn surface_container_highest(&self) -> Hsla {
-        if self.is_dark() {
-            mix(self.elevated(), self.text(), 0.08)
-        } else {
-            mix(self.elevated(), self.text(), 0.06)
-        }
+        hsla_from_adaptive(self.m3_scheme().surface_container_highest())
     }
 
     pub fn primary(&self) -> Hsla {
@@ -320,88 +302,43 @@ impl Theme {
     }
 
     pub fn primary_container(&self) -> Hsla {
-        let hue = self.accent().hue.into_positive_degrees();
-        if self.is_dark() {
-            hsl_hsla(hue, 0.48, 0.24)
-        } else {
-            hsl_hsla(hue, 0.78, 0.88)
-        }
+        hsla_from_adaptive(self.m3_scheme().primary_container())
     }
 
     pub fn on_primary_container(&self) -> Hsla {
-        let hue = self.accent().hue.into_positive_degrees();
-        if self.is_dark() {
-            hsl_hsla(hue, 0.88, 0.90)
-        } else {
-            hsl_hsla(hue, 0.62, 0.16)
-        }
+        hsla_from_adaptive(self.m3_scheme().on_primary_container())
     }
 
     pub fn secondary_container(&self) -> Hsla {
-        let hue = self.accent().hue.into_positive_degrees();
-        if self.is_dark() {
-            hsl_hsla(hue, 0.26, 0.22)
-        } else {
-            hsl_hsla(hue, 0.42, 0.87)
-        }
+        hsla_from_adaptive(self.m3_scheme().secondary_container())
     }
 
     pub fn on_secondary_container(&self) -> Hsla {
-        let hue = self.accent().hue.into_positive_degrees();
-        if self.is_dark() {
-            hsl_hsla(hue, 0.40, 0.90)
-        } else {
-            hsl_hsla(hue, 0.36, 0.18)
-        }
+        hsla_from_adaptive(self.m3_scheme().on_secondary_container())
     }
 
     pub fn tertiary(&self) -> Hsla {
-        let hue = self.accent().hue.into_positive_degrees() + 60.0;
-        if self.is_dark() {
-            hsl_hsla(hue, 0.70, 0.76)
-        } else {
-            hsl_hsla(hue, 0.58, 0.42)
-        }
+        hsla_from_adaptive(self.m3_scheme().tertiary())
     }
 
     pub fn tertiary_container(&self) -> Hsla {
-        let hue = self.accent().hue.into_positive_degrees() + 60.0;
-        if self.is_dark() {
-            hsl_hsla(hue, 0.36, 0.24)
-        } else {
-            hsl_hsla(hue, 0.64, 0.88)
-        }
+        hsla_from_adaptive(self.m3_scheme().tertiary_container())
     }
 
     pub fn on_tertiary_container(&self) -> Hsla {
-        let hue = self.accent().hue.into_positive_degrees() + 60.0;
-        if self.is_dark() {
-            hsl_hsla(hue, 0.72, 0.90)
-        } else {
-            hsl_hsla(hue, 0.52, 0.16)
-        }
+        hsla_from_adaptive(self.m3_scheme().on_tertiary_container())
     }
 
     pub fn error_container(&self) -> Hsla {
-        let hue = self.error().hue.into_positive_degrees();
-        if self.is_dark() {
-            hsl_hsla(hue, 0.52, 0.22)
-        } else {
-            hsl_hsla(hue, 0.78, 0.90)
-        }
+        hsla_from_adaptive(self.m3_scheme().error_container())
     }
 
     pub fn on_error_container(&self) -> Hsla {
-        let hue = self.error().hue.into_positive_degrees();
-        if self.is_dark() {
-            hsl_hsla(hue, 0.84, 0.90)
-        } else {
-            hsl_hsla(hue, 0.68, 0.20)
-        }
+        hsla_from_adaptive(self.m3_scheme().on_error_container())
     }
 
     pub fn outline(&self) -> Hsla {
-        mix(self.border_variant(), self.text_muted(), 0.45)
+        hsla_from_adaptive(self.m3_scheme().outline())
     }
 
     pub fn outline_variant(&self) -> Hsla {
@@ -409,15 +346,11 @@ impl Theme {
     }
 
     pub fn inverse_surface(&self) -> Hsla {
-        if self.is_dark() {
-            mix(self.text(), self.surface(), 0.08)
-        } else {
-            mix(self.text(), self.surface(), 0.12)
-        }
+        hsla_from_adaptive(self.m3_scheme().inverse_surface())
     }
 
     pub fn inverse_on_surface(&self) -> Hsla {
-        self.surface()
+        hsla_from_adaptive(self.m3_scheme().inverse_on_surface())
     }
 
     pub fn state_hover(&self, base: Hsla) -> Hsla {
@@ -427,10 +360,6 @@ impl Theme {
     pub fn state_pressed(&self, base: Hsla) -> Hsla {
         mix(base, self.text(), 0.14)
     }
-}
-
-fn hsl_hsla(hue: f32, saturation: f32, lightness: f32) -> Hsla {
-    gpui::hsla(hue.rem_euclid(360.0) / 360.0, saturation, lightness, 1.0)
 }
 
 fn luminance(color: Hsla) -> f32 {
@@ -591,15 +520,10 @@ mod tests {
         let theme = Theme::default();
         assert_eq!(theme.mode, ThemeMode::Dark);
         assert_eq!(theme.font_size, 15.0);
-        let hue = theme.accent().hue.into_positive_degrees();
-        let background = theme.background();
-        assert!((background.hue.into_positive_degrees() - hue).abs() < 15.0);
-        assert!((background.lightness - 0.066).abs() < 0.01);
-        assert!((theme.elevated().lightness - 0.145).abs() < 0.01);
-        assert!((theme.border_variant().lightness - 0.255).abs() < 0.01);
-        assert!((theme.text().lightness - 0.94).abs() < 0.01);
         assert!(theme.surface().lightness > theme.background().lightness);
         assert!(theme.elevated().lightness > theme.surface().lightness);
+        assert!(theme.ghost_hover().lightness > theme.elevated().lightness);
+        assert!(theme.text().lightness - theme.background().lightness >= 0.7);
     }
 
     #[test]

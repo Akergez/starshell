@@ -8633,6 +8633,7 @@ dependencies = [
 name = "ui"
 version = "0.1.0"
 dependencies = [
+ "adaptive-colors",
  "dirs 6.0.0",
  "gpui-ce",
  "serde",
