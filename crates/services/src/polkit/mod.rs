@@ -238,8 +238,13 @@ impl PolkitAgentServer {
         let (tx, rx) = tokio::sync::oneshot::channel();
         push_polkit_request(req, tx);
 
-        match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
-            Ok(Ok(Ok(()))) => {
+        let result = crate::spawn_tokio(async move {
+            tokio::time::timeout(std::time::Duration::from_secs(120), rx).await
+        })
+        .await;
+
+        match result {
+            Ok(Ok(Ok(Ok(())))) => {
                 crate::log_info!(
                     "POLKIT",
                     "User authentication successfully authorized by helper for cookie='{cookie}'"

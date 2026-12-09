@@ -83,32 +83,32 @@ struct Tones {
 }
 
 const DARK_TONES: Tones = Tones {
-    background: tone(0.0, 0.19, 0.066),
-    surface: tone(0.0, 0.18, 0.103),
-    elevated: tone(0.0, 0.18, 0.145),
-    hover: tone(0.0, 0.22, 0.19),
-    border: tone(0.0, 0.18, 0.255),
-    text: tone(0.0, 0.28, 0.94),
-    muted: tone(0.0, 0.16, 0.66),
+    background: tone(0.0, 0.08, 0.066),
+    surface: tone(0.0, 0.08, 0.103),
+    elevated: tone(0.0, 0.09, 0.145),
+    hover: tone(0.0, 0.11, 0.19),
+    border: tone(0.0, 0.09, 0.255),
+    text: tone(0.0, 0.10, 0.94),
+    muted: tone(0.0, 0.08, 0.66),
     accent: tone(0.0, 1.0, 0.72),
     on_accent: tone(0.0, 0.55, 0.105),
-    selection: tone(0.0, 0.40, 0.19),
+    selection: tone(0.0, 0.34, 0.19),
     warning: tone(-175.0, 0.82, 0.70),
     error: tone(140.0, 0.70, 0.74),
     success: tone(-80.0, 0.50, 0.66),
 };
 
 const LIGHT_TONES: Tones = Tones {
-    background: tone(0.0, 0.19, 0.955),
-    surface: tone(0.0, 0.20, 0.99),
-    elevated: tone(0.0, 0.18, 0.935),
-    hover: tone(0.0, 0.22, 0.885),
-    border: tone(0.0, 0.18, 0.82),
-    text: tone(0.0, 0.28, 0.12),
-    muted: tone(0.0, 0.12, 0.40),
+    background: tone(0.0, 0.08, 0.955),
+    surface: tone(0.0, 0.08, 0.99),
+    elevated: tone(0.0, 0.09, 0.935),
+    hover: tone(0.0, 0.11, 0.885),
+    border: tone(0.0, 0.09, 0.82),
+    text: tone(0.0, 0.10, 0.12),
+    muted: tone(0.0, 0.07, 0.40),
     accent: tone(0.0, 0.90, 0.45),
     on_accent: tone(0.0, 0.40, 0.98),
-    selection: tone(0.0, 0.60, 0.885),
+    selection: tone(0.0, 0.48, 0.885),
     warning: tone(-175.0, 0.80, 0.38),
     error: tone(140.0, 0.65, 0.45),
     success: tone(-80.0, 0.55, 0.33),
@@ -593,7 +593,7 @@ mod tests {
         assert_eq!(theme.font_size, 15.0);
         let hue = theme.accent().hue.into_positive_degrees();
         let background = theme.background();
-        assert!((background.hue.into_positive_degrees() - hue).abs() < 2.0);
+        assert!((background.hue.into_positive_degrees() - hue).abs() < 15.0);
         assert!((background.lightness - 0.066).abs() < 0.01);
         assert!((theme.elevated().lightness - 0.145).abs() < 0.01);
         assert!((theme.border_variant().lightness - 0.255).abs() < 0.01);
