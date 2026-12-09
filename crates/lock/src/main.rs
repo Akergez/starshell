@@ -3,37 +3,58 @@ mod state;
 mod surfaces;
 mod view;
 
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use assets::Assets;
-use gpui::{App, QuitMode};
+use gpui::QuitMode;
 use gpui_platform::application;
-use services::IpcCommand;
+use services::{ConfigService, IdleService, IpcCommand, MprisService};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
 
 const SOCKET_NAME: &str = "starshell-lock";
 const SUPERVISED_ENV: &str = "STARSHELL_LOCK_SUPERVISED";
+const SESSION_FLAG: &str = "--session";
+const LOCK_SIGNAL_TIMEOUT: Duration = Duration::from_secs(2);
+const CRASH_RESTART_DELAY: Duration = Duration::from_millis(250);
+const MAX_CRASH_RESTARTS: u32 = 3;
 
 fn main() -> std::io::Result<()> {
-    if std::env::args().len() == 1 && std::env::var_os(SUPERVISED_ENV).is_none() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some(SESSION_FLAG) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        let _runtime_context = runtime.enter();
+        run_session();
+        return Ok(());
+    }
+
+    if args.is_empty() && std::env::var_os(SUPERVISED_ENV).is_none() {
         return services::supervise_daemon(SUPERVISED_ENV, "starshell-lock");
     }
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     let _runtime_context = runtime.enter();
-    run();
+    runtime.block_on(run_daemon(args));
     Ok(())
 }
 
-fn run() {
+async fn run_daemon(args: Vec<String>) {
     services::init_tokio_handle(tokio::runtime::Handle::current());
     services::init_logger_named("starshell-lock");
     services::install_panic_hook();
     services::log_info!(
         "Lock",
-        "starshell-lock {} starting",
+        "starshell-lock {} daemon starting",
         env!("CARGO_PKG_VERSION")
     );
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let command = match args.first().map(String::as_str) {
         None => None,
         Some("lock") => Some("lock"),
@@ -58,6 +79,124 @@ fn run() {
         return;
     };
 
+    let config = ConfigService::new();
+    let mpris = MprisService::new(config.clone());
+    let idle = IdleService::new(config.clone(), mpris);
+    ipc_subscriber.start_with_idle(&idle);
+
+    let session_active = Arc::new(AtomicBool::new(false));
+
+    loop {
+        services::wait_for_ipc_command().await;
+        let mut quit = false;
+        let mut reload = false;
+        let mut lock_requested = false;
+        while let Some(command) = services::pop_ipc_command() {
+            match command {
+                IpcCommand::Lock => lock_requested = true,
+                IpcCommand::ReloadConfig => reload = true,
+                IpcCommand::Quit => quit = true,
+                _ => {}
+            }
+        }
+        if quit {
+            break;
+        }
+        if reload {
+            let cfg = config.clone();
+            match services::spawn_blocking(move || cfg.reload()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    services::log_warn!("Lock", "Failed to reload config: {error}");
+                }
+                Err(error) => {
+                    services::log_warn!("Lock", "Config reload task failed: {error}");
+                }
+            }
+        }
+        if lock_requested {
+            spawn_lock_session(session_active.clone());
+        }
+    }
+}
+
+fn spawn_lock_session(session_active: Arc<AtomicBool>) {
+    if session_active.swap(true, Ordering::AcqRel) {
+        services::log_info!("Lock", "Lock requested while session is already locked");
+        services::report_session_locked();
+        return;
+    }
+
+    tokio::spawn(async move {
+        let exe = match std::env::current_exe() {
+            Ok(path) => path,
+            Err(error) => {
+                services::log_error!("Lock", "Failed to resolve starshell-lock binary: {error}");
+                session_active.store(false, Ordering::Release);
+                services::report_session_locked();
+                return;
+            }
+        };
+
+        for attempt in 0..=MAX_CRASH_RESTARTS {
+            let mut child = match Command::new(&exe)
+                .arg(SESSION_FLAG)
+                .stdout(Stdio::piped())
+                .spawn()
+            {
+                Ok(child) => child,
+                Err(error) => {
+                    services::log_error!("Lock", "Failed to spawn lock session: {error}");
+                    services::report_session_locked();
+                    break;
+                }
+            };
+
+            if let Some(stdout) = child.stdout.take() {
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(stdout);
+                    let mut line = String::new();
+                    let _ = tokio::time::timeout(LOCK_SIGNAL_TIMEOUT, reader.read_line(&mut line))
+                        .await;
+                    services::report_session_locked();
+                });
+            } else {
+                services::report_session_locked();
+            }
+
+            match child.wait().await {
+                Ok(status) if status.success() => {
+                    services::log_info!("Lock", "Lock session unlocked cleanly");
+                    break;
+                }
+                Ok(status) => {
+                    services::log_error!(
+                        "Lock",
+                        "Lock session exited unexpectedly with {status} (attempt {})",
+                        attempt + 1
+                    );
+                }
+                Err(error) => {
+                    services::log_error!("Lock", "Failed to wait on lock session: {error}");
+                    break;
+                }
+            }
+
+            if attempt < MAX_CRASH_RESTARTS {
+                tokio::time::sleep(CRASH_RESTART_DELAY).await;
+            }
+        }
+
+        session_active.store(false, Ordering::Release);
+    });
+}
+
+fn run_session() {
+    services::init_tokio_handle(tokio::runtime::Handle::current());
+    services::init_logger_named("starshell-lock");
+    services::install_panic_hook();
+    services::log_info!("Lock", "Starting fresh lock session");
+
     application()
         .with_assets(Assets {})
         .with_quit_mode(QuitMode::Explicit)
@@ -67,39 +206,8 @@ fn run() {
             }
             cx.set_global(state::LockState::new());
             surfaces::init(cx);
-            handle_commands(cx);
-            ipc_subscriber.start_with_idle(&cx.global::<state::LockState>().idle);
+            surfaces::lock(cx);
         });
-}
-
-fn handle_commands(cx: &mut App) {
-    cx.spawn(async move |cx| {
-        loop {
-            services::wait_for_ipc_command().await;
-            let config = cx.update(|cx| {
-                let mut reload = false;
-                while let Some(command) = services::pop_ipc_command() {
-                    match command {
-                        IpcCommand::Lock => surfaces::lock(cx),
-                        IpcCommand::ReloadConfig => reload = true,
-                        IpcCommand::Quit => cx.quit(),
-                        _ => {}
-                    }
-                }
-                reload.then(|| cx.global::<state::LockState>().config.clone())
-            });
-            if let Some(config) = config {
-                match services::spawn_blocking(move || config.reload()).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => {
-                        services::log_warn!("Lock", "Failed to reload config: {error}")
-                    }
-                    Err(error) => services::log_warn!("Lock", "Config reload task failed: {error}"),
-                }
-            }
-        }
-    })
-    .detach();
 }
 
 fn print_help() {

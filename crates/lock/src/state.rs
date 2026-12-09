@@ -1,6 +1,4 @@
-use services::{
-    ConfigService, IdleService, LyricsService, MprisService, NetworkService, PowerService,
-};
+use services::{ConfigService, LyricsService, MprisService, NetworkService, PowerService};
 
 #[derive(Clone)]
 pub struct LockState {
@@ -9,7 +7,6 @@ pub struct LockState {
     pub lyrics: LyricsService,
     pub power: PowerService,
     pub network: NetworkService,
-    pub idle: IdleService,
 }
 
 impl gpui::Global for LockState {}
@@ -20,7 +17,6 @@ impl LockState {
         let config = ConfigService::new();
         let mpris = MprisService::new(config.clone());
         Self {
-            idle: IdleService::new(config.clone(), mpris.clone()),
             lyrics: LyricsService::new(),
             power: PowerService::new(),
             network: NetworkService::new(),

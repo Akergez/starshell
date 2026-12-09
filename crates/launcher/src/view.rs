@@ -4,10 +4,11 @@ use fiber::{
     ActivePalette, ActiveScale, Banner, Collection, Command, Empty, FieldEvent, FieldKey, Icon,
     ItemActions, ListRow, Lucide, Purpose, TextField, TextFieldState, Tone,
 };
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, Render, SharedString, Subscription, Task, Window, div, img, px,
+    App, Context, Entity, KeyDownEvent, Render, SharedString, Subscription, Task, Window, div, img,
+    px,
 };
 use services::{
     ContextOption, PopEvent, PopLauncher, PopRequest, PopResponse, SearchResult, description_line,
@@ -318,14 +319,26 @@ impl Render for Launcher {
                 .body("Try another query or use / for files and = to calculate")
                 .into_any_element()
         } else {
+            let selected_index = self.selected;
+            let selected_bg = palette.secondary_container;
+            let selected_fg = palette.on_secondary_container;
+            let highlighted_rows = rows.into_iter().enumerate().map(|(index, row)| {
+                let is_selected = index == selected_index;
+                div()
+                    .w_full()
+                    .rounded(px(14.))
+                    .when(is_selected, |el| el.bg(selected_bg).text_color(selected_fg))
+                    .child(row)
+            });
             Collection::new("launcher-results")
                 .scrolls(true)
-                .children(rows)
+                .children(highlighted_rows)
                 .into_any_element()
         };
 
         v_flex()
             .size_full()
+            .font_family(cx.theme().font_family.clone())
             .bg(palette.surface_low)
             .text_color(palette.on_surface)
             .border_1()
@@ -334,6 +347,32 @@ impl Render for Launcher {
             .overflow_hidden()
             .p_4()
             .gap_3()
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                match event.keystroke.key.as_str() {
+                    "up" => {
+                        this.move_selection(-1, cx);
+                        cx.stop_propagation();
+                    }
+                    "down" => {
+                        this.move_selection(1, cx);
+                        cx.stop_propagation();
+                    }
+                    "enter" => {
+                        let selected = this.selected;
+                        this.activate(selected, cx);
+                        cx.stop_propagation();
+                    }
+                    "tab" => {
+                        this.complete();
+                        cx.stop_propagation();
+                    }
+                    "escape" => {
+                        window::close(cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }))
             .child(search_field)
             .child(div().flex_1().min_h_0().overflow_hidden().child(body))
             .child(

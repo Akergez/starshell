@@ -2,12 +2,11 @@ use std::fs;
 use std::path::PathBuf;
 
 use gpui_adaptive_colors::Color;
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::{ActiveTheme, Theme, ThemeMode};
 use gpui_kit::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Entity, Global, Styled, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px, size,
-    transparent_black,
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Global, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowKind, WindowOptions, point, px, size,
 };
 use services::AppConfig;
 
@@ -87,8 +86,8 @@ pub fn show(cx: &mut App) {
                 ThemeMode::Light
             };
             Theme::change(mode, Some(window), cx);
-            let view = shared_launcher(window, cx);
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx).bg(transparent_black()))
+            window.set_rem_size(cx.theme().font_size);
+            shared_launcher(window, cx)
         }) {
             Ok(handle) => {
                 services::log_info!("Launcher", "Launcher window opened");
