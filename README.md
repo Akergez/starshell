@@ -212,8 +212,8 @@ cargo --version
 git clone https://github.com/Akergez/starshell.git
 cd starshell
 cargo build --release
-sudo install -Dm755 target/release/starshell target/release/starshell-lock target/release/starshell-launcher -t /usr/local/bin
-which starshell starshell-lock starshell-launcher
+sudo install -Dm755 target/release/starshell target/release/starshell-lock target/release/starshell-launcher target/release/starshell-settings -t /usr/local/bin
+which starshell starshell-lock starshell-launcher starshell-settings
 ```
 
 The first build takes several minutes. The last command must print three paths in `/usr/local/bin`. Install there and not to `~/.cargo/bin` or `~/.local/bin`: the compositor starts programs with its own `PATH`, which usually does not include your home directory.
@@ -243,14 +243,14 @@ In the `starshell` directory:
 ```bash
 git pull
 cargo build --release
-sudo install -Dm755 target/release/starshell target/release/starshell-lock target/release/starshell-launcher -t /usr/local/bin
+sudo install -Dm755 target/release/starshell target/release/starshell-lock target/release/starshell-launcher target/release/starshell-settings -t /usr/local/bin
 ```
 
 Then log out and back in. If the previous version was a single `starshell` program, add the `starshell-lock` and `starshell-launcher` lines from step 3 to the compositor config first.
 
 ### Uninstalling
 ```bash
-sudo rm /usr/local/bin/starshell /usr/local/bin/starshell-lock /usr/local/bin/starshell-launcher
+sudo rm /usr/local/bin/starshell /usr/local/bin/starshell-lock /usr/local/bin/starshell-launcher /usr/local/bin/starshell-settings
 ```
 
 Remove the lines from the compositor config. Settings and themes stay in `~/.config/starshell`.

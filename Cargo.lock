@@ -7434,6 +7434,7 @@ dependencies = [
  "ksni",
  "libc",
  "mango-ipc",
+ "material-colors",
  "niri-ipc",
  "pam-sys",
  "regex",

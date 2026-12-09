@@ -427,9 +427,17 @@ impl Shell {
         let mut changes = cx.global::<AppState>().config.subscribe();
         let initial = cx.global::<AppState>().config.get();
         cx.spawn(async move |cx| {
-            let mut previous = (initial.bar.clone(), initial.ui.reduce_motion);
+            let mut previous = (
+                initial.bar.clone(),
+                initial.ui.reduce_motion,
+                initial.ui.clock_24_hour,
+            );
             while let Ok(config) = changes.recv().await {
-                let current = (config.bar.clone(), config.ui.reduce_motion);
+                let current = (
+                    config.bar.clone(),
+                    config.ui.reduce_motion,
+                    config.ui.clock_24_hour,
+                );
                 if current == previous {
                     continue;
                 }
@@ -440,6 +448,8 @@ impl Shell {
                     cx.set_reduce_motion(reduce_motion);
                     if bar_changed {
                         Self::rebuild_bars(cx);
+                    } else {
+                        cx.refresh_windows();
                     }
                 });
             }

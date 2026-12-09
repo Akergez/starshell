@@ -354,34 +354,33 @@ impl WallpaperService {
     pub fn dominant_color(path: &Path) -> Result<[u8; 3], String> {
         let image = image::open(path)
             .map_err(|error| error.to_string())?
-            .thumbnail(96, 96)
+            .thumbnail(128, 128)
             .to_rgba8();
         Self::palette_color(image.pixels().map(|pixel| pixel.0))
             .ok_or_else(|| "Wallpaper has no visible pixels".to_owned())
     }
 
     fn palette_color(pixels: impl Iterator<Item = [u8; 4]>) -> Option<[u8; 3]> {
-        let mut bins = vec![(0u32, [0u32; 3]); 4096];
-        for [r, g, b, alpha] in pixels {
-            if alpha < 128 {
-                continue;
-            }
-            let index = ((r as usize >> 4) << 8) | ((g as usize >> 4) << 4) | (b as usize >> 4);
-            let bin = &mut bins[index];
-            bin.0 += 1;
-            for (sum, value) in bin.1.iter_mut().zip([r, g, b]) {
-                *sum += value as u32;
-            }
+        use material_colors::color::Argb;
+        use material_colors::quantize::{Quantizer, QuantizerCelebi};
+        use material_colors::score::Score;
+
+        let visible: Vec<Argb> = pixels
+            .filter(|[_, _, _, alpha]| *alpha >= 128)
+            .map(|[r, g, b, alpha]| Argb::new(alpha, r, g, b))
+            .collect();
+        if visible.is_empty() {
+            return None;
         }
-        let bin = bins
-            .into_iter()
-            .filter(|(count, _)| *count > 0)
-            .max_by_key(|(count, channels)| {
-                let max = channels.iter().copied().max().unwrap_or(0) / count;
-                let min = channels.iter().copied().min().unwrap_or(0) / count;
-                *count * (64 + max - min)
-            })?;
-        Some(bin.1.map(|sum| (sum / bin.0) as u8))
+        let quantized = QuantizerCelebi::quantize(&visible, 128);
+        let fallback = quantized
+            .color_to_count
+            .iter()
+            .max_by_key(|(_, count)| *count)
+            .map(|(color, _)| *color);
+        let ranked = Score::score(&quantized.color_to_count, Some(1), fallback, Some(true));
+        let best = ranked.first().copied().or(fallback)?;
+        Some([best.red, best.green, best.blue])
     }
 
     pub fn get_current(&self) -> Option<PathBuf> {

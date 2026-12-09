@@ -80,6 +80,14 @@ pub fn handle(command: IpcCommand, cx: &mut App) {
                 services::log_error!("Lock", "starshell-lock is not running: {error}");
             }
         }
+        IpcCommand::ReloadConfig => {
+            let config = cx.global::<services::AppState>().config.clone();
+            services::spawn_blocking(move || {
+                if let Err(error) = config.reload() {
+                    services::log_warn!("Config", "Failed to reload config: {error}");
+                }
+            });
+        }
         IpcCommand::Quit => cx.quit(),
         _ => {}
     }

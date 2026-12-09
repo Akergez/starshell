@@ -165,7 +165,16 @@ impl SettingsApp {
     }
 
     fn update_config(&self, cx: &mut Context<Self>, mutate: impl FnOnce(&mut AppConfig)) {
-        let _ = self.config.update(mutate);
+        if self.config.update(mutate).is_ok() {
+            services::spawn_blocking(|| {
+                let _ =
+                    services::send_ipc_command("starshell", &services::IpcCommand::ReloadConfig);
+                let _ = services::send_ipc_command(
+                    "starshell-lock",
+                    &services::IpcCommand::ReloadConfig,
+                );
+            });
+        }
         cx.notify();
     }
 
