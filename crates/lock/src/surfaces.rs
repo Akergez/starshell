@@ -15,6 +15,7 @@ use crate::view::LockScreen;
 
 const DISPLAY_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const FIRST_FRAME_FALLBACK: Duration = Duration::from_millis(600);
+const UNLOCK_FLUSH_DELAY: Duration = Duration::from_millis(300);
 const DISPLAY_WAIT_INTERVAL: Duration = Duration::from_millis(100);
 const DISPLAY_WAIT_ATTEMPTS: u32 = 50;
 
@@ -100,7 +101,11 @@ pub fn close_all(cx: &mut App) {
             .handle
             .update(cx, |_, window, _| window.remove_window());
     }
-    cx.defer(|cx| cx.quit());
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(UNLOCK_FLUSH_DELAY).await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
 }
 
 fn cover_new_displays(cx: &mut App) {
