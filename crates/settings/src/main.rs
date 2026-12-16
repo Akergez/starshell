@@ -7,13 +7,16 @@ use fiber::{
     TextFieldState, Toggle,
 };
 use gpui_adaptive_colors::{Color, Options};
-use gpui_kit::component::{Theme, ThemeMode, v_flex};
+use gpui_kit::component::{Theme, ThemeMode, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, Hsla, Render, SharedString, Subscription,
-    Window, WindowBounds, WindowOptions, px, size,
+    AnyElement, App, AppContext, Bounds, Context, ElementId, Entity, Hsla, ObjectFit, Render,
+    SharedString, Subscription, Task, Window, WindowBounds, WindowOptions, div, img, px, size,
 };
-use services::{AppConfig, BarEdge, ConfigService};
+use services::{
+    AppConfig, BarEdge, BarMode, CompositorService, ConfigService, IpcCommand,
+    wallpaper::WallpaperService,
+};
 
 const ACCENT_PRESETS: [(&str, &str, u32); 6] = [
     ("sky", "Sky", 0x70B8FF),
@@ -27,6 +30,7 @@ const ACCENT_PRESETS: [(&str, &str, u32); 6] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SettingsRoute {
     Appearance,
+    Wallpapers,
     Bar,
     Apps,
     Media,
@@ -40,6 +44,7 @@ impl SettingsRoute {
     fn key(&self) -> &'static str {
         match self {
             Self::Appearance => "appearance",
+            Self::Wallpapers => "wallpapers",
             Self::Bar => "bar",
             Self::Apps => "apps",
             Self::Media => "media",
@@ -50,6 +55,7 @@ impl SettingsRoute {
 
     fn from_key(key: &str) -> Self {
         match key {
+            "wallpapers" => Self::Wallpapers,
             "bar" => Self::Bar,
             "apps" => Self::Apps,
             "media" => Self::Media,
@@ -62,6 +68,10 @@ impl SettingsRoute {
 
 struct SettingsApp {
     config: ConfigService,
+    wallpaper_service: WallpaperService,
+    wallpapers: Vec<PathBuf>,
+    current_wallpaper: Option<PathBuf>,
+    wallpapers_loading: bool,
     navigator: Entity<NavigatorState<SettingsRoute>>,
     accent_key: SharedString,
     terminal_field: Entity<TextFieldState>,
@@ -70,6 +80,7 @@ struct SettingsApp {
     file_manager_field: Entity<TextFieldState>,
     players_field: Entity<TextFieldState>,
     _subscriptions: Vec<Subscription>,
+    _wallpaper_load: Task<()>,
 }
 
 impl SettingsApp {
@@ -151,8 +162,28 @@ impl SettingsApp {
             }),
         );
 
+        let wallpaper_service = {
+            let _guard = services::tokio_handle().enter();
+            WallpaperService::new(CompositorService::new())
+        };
+        let current_wallpaper = wallpaper_service.get_current();
+        let wallpaper_load = cx.spawn(async move |this, cx| {
+            let Ok(list) = services::spawn_blocking(scan_wallpapers).await else {
+                return;
+            };
+            let _ = this.update(cx, |app: &mut SettingsApp, cx| {
+                app.wallpapers = list;
+                app.wallpapers_loading = false;
+                cx.notify();
+            });
+        });
+
         Self {
             config,
+            wallpaper_service,
+            wallpapers: Vec::new(),
+            current_wallpaper,
+            wallpapers_loading: true,
             navigator,
             accent_key: SharedString::from("sky"),
             terminal_field,
@@ -161,7 +192,90 @@ impl SettingsApp {
             file_manager_field,
             players_field,
             _subscriptions: subscriptions,
+            _wallpaper_load: wallpaper_load,
         }
+    }
+
+    fn set_wallpaper(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let service = self.wallpaper_service.clone();
+        let target = path.clone();
+        cx.spawn(async move |this, cx| {
+            let applied = services::spawn_blocking(move || service.set_wallpaper(target))
+                .await
+                .unwrap_or(false);
+            if applied {
+                let _ = services::send_ipc_command("starshell", &IpcCommand::ReloadConfig);
+                let _ = this.update(cx, |app: &mut SettingsApp, cx| {
+                    app.current_wallpaper = Some(path);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn render_wallpapers(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = cx.palette();
+        let mut content = v_flex()
+            .gap_4()
+            .p_4()
+            .child(SectionHeader::new("Wallpapers"));
+
+        if self.wallpapers_loading {
+            content = content.child(
+                div()
+                    .text_color(palette.on_surface_variant)
+                    .child("Loading wallpapers…"),
+            );
+        } else if self.wallpapers.is_empty() {
+            content = content.child(
+                div()
+                    .text_color(palette.on_surface_variant)
+                    .child("Place images in ~/Wallpapers or ~/Pictures/Wallpapers"),
+            );
+        } else {
+            let mut rows = Vec::new();
+            for (row_idx, chunk) in self.wallpapers.chunks(3).enumerate() {
+                let mut row = h_flex().w_full().gap_3();
+                for (col_idx, path) in chunk.iter().enumerate() {
+                    let is_current = self.current_wallpaper.as_ref() == Some(path);
+                    let target = path.clone();
+                    let idx = row_idx * 3 + col_idx;
+                    row = row.child(
+                        div()
+                            .id(ElementId::named_usize("settings-wallpaper", idx))
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(120.))
+                            .rounded(px(16.))
+                            .overflow_hidden()
+                            .border_2()
+                            .border_color(if is_current {
+                                palette.primary
+                            } else {
+                                palette.outline_variant
+                            })
+                            .bg(palette.surface_high)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.set_wallpaper(target.clone(), cx);
+                            }))
+                            .child(img(path.clone()).size_full().object_fit(ObjectFit::Cover)),
+                    );
+                }
+                for _ in chunk.len()..3 {
+                    row = row.child(div().flex_1().min_w_0());
+                }
+                rows.push(row);
+            }
+            content = content.children(rows);
+        }
+
+        Screen::new("wallpapers", "Wallpapers")
+            .subtitle("Choose your desktop background")
+            .root(true)
+            .content(content)
+            .into_any_element()
     }
 
     fn update_config(&self, cx: &mut Context<Self>, mutate: impl FnOnce(&mut AppConfig)) {
@@ -358,6 +472,35 @@ impl SettingsApp {
                                     });
                                 }
                             }),
+                    ),
+            )
+            .child(
+                Setting::new("Shell mode")
+                    .detail("Choose between the standalone panel bar or applets inside the unified launcher")
+                    .control(
+                        Segments::new(
+                            "bar-mode",
+                            match cfg.bar.mode {
+                                BarMode::Bar => "bar",
+                                BarMode::Launcher => "launcher",
+                            },
+                        )
+                        .fill(false)
+                        .segment("bar", "Panel bar")
+                        .segment("launcher", "Unified launcher")
+                        .on_change({
+                            let this = this.clone();
+                            move |key, _, cx| {
+                                let mode = if key.as_ref() == "launcher" {
+                                    BarMode::Launcher
+                                } else {
+                                    BarMode::Bar
+                                };
+                                this.update(cx, |app, cx| {
+                                    app.update_config(cx, |cfg| cfg.bar.mode = mode);
+                                });
+                            }
+                        }),
                     ),
             )
             .child(
@@ -641,6 +784,7 @@ impl SettingsApp {
         let cfg = self.config.get();
         match route {
             SettingsRoute::Appearance => self.render_appearance(&cfg, cx),
+            SettingsRoute::Wallpapers => self.render_wallpapers(cx),
             SettingsRoute::Bar => self.render_bar(&cfg, cx),
             SettingsRoute::Apps => self.render_apps(),
             SettingsRoute::Media => self.render_media(&cfg, cx),
@@ -662,6 +806,11 @@ impl Render for SettingsApp {
                 "appearance",
                 "Appearance",
                 Lucide::Palette,
+            ))
+            .destination(Destination::new(
+                "wallpapers",
+                "Wallpapers",
+                Lucide::Image,
             ))
             .destination(Destination::new("bar", "Bar", Lucide::PanelTop))
             .destination(Destination::new("apps", "Applications", Lucide::AppWindow))
@@ -764,4 +913,48 @@ fn main() -> std::io::Result<()> {
         });
 
     Ok(())
+}
+
+fn scan_wallpapers() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        dirs.push(home.join("Wallpapers"));
+    }
+    if let Some(pictures) = dirs::picture_dir() {
+        dirs.push(pictures.join("Wallpapers"));
+    }
+    if let Some(data) = dirs::data_dir() {
+        dirs.push(data.join("wallpapers"));
+    }
+    let mut results = Vec::new();
+    for dir in dirs {
+        collect_wallpaper_images(&dir, 2, &mut results);
+    }
+    results.sort();
+    results.dedup();
+    results
+}
+
+fn collect_wallpaper_images(dir: &std::path::Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() && depth > 0 {
+            collect_wallpaper_images(&path, depth - 1, out);
+        } else if path.is_file()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "png" | "jpg" | "jpeg" | "webp"
+                    )
+                })
+        {
+            out.push(path);
+        }
+    }
 }

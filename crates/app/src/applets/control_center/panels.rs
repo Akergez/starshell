@@ -13,6 +13,212 @@ use super::{ControlCenter, Expanded, PasswordPrompt};
 use crate::shell::Shell;
 use crate::shell::state::{ShellState, Snapshot};
 
+pub fn handle_key(
+    expanded: Expanded,
+    center: &mut ControlCenter,
+    snapshot: &Snapshot,
+    key: &str,
+    cx: &mut Context<ControlCenter>,
+) -> bool {
+    match expanded {
+        Expanded::Wifi => {
+            if !snapshot.network.wifi_enabled {
+                return false;
+            }
+            if key == "r" {
+                cx.global::<AppState>().network.rescan_wifi();
+                return true;
+            }
+            let networks = visible_networks(&snapshot.network.wifi_ap_list);
+            if networks.is_empty() {
+                return false;
+            }
+            let idx = center.panel_selected.min(networks.len() - 1);
+            match key {
+                "up" => {
+                    center.panel_selected =
+                        (idx as isize - 1).rem_euclid(networks.len() as isize) as usize;
+                    true
+                }
+                "down" => {
+                    center.panel_selected = (idx + 1) % networks.len();
+                    true
+                }
+                "delete" | "backspace" => {
+                    if networks[idx].is_saved {
+                        cx.global::<AppState>()
+                            .network
+                            .forget_wifi(&networks[idx].ssid);
+                    }
+                    true
+                }
+                "enter" | "space" => {
+                    let ap = &networks[idx];
+                    if ap.is_connected {
+                        cx.global::<AppState>().network.disconnect_wifi(&ap.ssid);
+                    } else {
+                        let secured = !ap.security.is_empty() && ap.security != "--";
+                        if secured && !ap.is_saved {
+                            center.password = Some(PasswordPrompt {
+                                ssid: ap.ssid.clone(),
+                                input: InputState::new("").with_masked(true).with_focused(true),
+                            });
+                        } else {
+                            cx.global::<AppState>().network.connect_wifi(&ap.ssid, None);
+                            ShellState::refresh_now(cx);
+                        }
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+        Expanded::Bluetooth => {
+            if !snapshot.network.bluetooth_enabled {
+                return false;
+            }
+            if key == "r" {
+                cx.global::<AppState>().network.start_bluetooth_scan();
+                return true;
+            }
+            let mut devices = snapshot.network.bluetooth_device_list.clone();
+            devices.sort_by(|left, right| {
+                right
+                    .is_connected
+                    .cmp(&left.is_connected)
+                    .then(right.is_paired.cmp(&left.is_paired))
+                    .then(left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+            });
+            if devices.is_empty() {
+                return false;
+            }
+            let idx = center.panel_selected.min(devices.len() - 1);
+            match key {
+                "up" => {
+                    center.panel_selected =
+                        (idx as isize - 1).rem_euclid(devices.len() as isize) as usize;
+                    true
+                }
+                "down" => {
+                    center.panel_selected = (idx + 1) % devices.len();
+                    true
+                }
+                "delete" | "backspace" => {
+                    if devices[idx].is_paired {
+                        cx.global::<AppState>()
+                            .network
+                            .forget_bluetooth(&devices[idx].mac);
+                    }
+                    true
+                }
+                "enter" | "space" => {
+                    let device = &devices[idx];
+                    if device.is_connected {
+                        cx.global::<AppState>()
+                            .network
+                            .disconnect_bluetooth(&device.mac);
+                    } else {
+                        cx.global::<AppState>()
+                            .network
+                            .connect_bluetooth(&device.mac);
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+        Expanded::Vpn => {
+            if key == "m" {
+                Shell::close(cx);
+                VpnService::edit(None);
+                return true;
+            }
+            let profiles = &snapshot.vpn.profiles;
+            if profiles.is_empty() {
+                return false;
+            }
+            let idx = center.panel_selected.min(profiles.len() - 1);
+            match key {
+                "up" => {
+                    center.panel_selected =
+                        (idx as isize - 1).rem_euclid(profiles.len() as isize) as usize;
+                    true
+                }
+                "down" => {
+                    center.panel_selected = (idx + 1) % profiles.len();
+                    true
+                }
+                "e" => {
+                    Shell::close(cx);
+                    VpnService::edit(Some(&profiles[idx].uuid));
+                    true
+                }
+                "enter" | "space" => {
+                    let profile = &profiles[idx];
+                    let vpn = &cx.global::<AppState>().vpn;
+                    if profile.state == VpnState::Off {
+                        vpn.connect(&profile.uuid);
+                    } else if profile.state != VpnState::Disconnecting {
+                        vpn.disconnect(&profile.uuid);
+                    }
+                    ShellState::refresh_now(cx);
+                    true
+                }
+                _ => false,
+            }
+        }
+        Expanded::Performance => {
+            let Some(current) = snapshot.power_profile.as_ref() else {
+                return false;
+            };
+            let order = [
+                PowerProfile::PowerSaver,
+                PowerProfile::Balanced,
+                PowerProfile::Performance,
+            ];
+            let idx = order.iter().position(|p| p == current).unwrap_or(1);
+            match key {
+                "left" => {
+                    let next =
+                        order[(idx as isize - 1).rem_euclid(order.len() as isize) as usize].clone();
+                    cx.global::<AppState>().power.set_active_profile(next);
+                    ShellState::refresh_now(cx);
+                    true
+                }
+                "right" => {
+                    let next = order[(idx + 1) % order.len()].clone();
+                    cx.global::<AppState>().power.set_active_profile(next);
+                    ShellState::refresh_now(cx);
+                    true
+                }
+                _ => false,
+            }
+        }
+        Expanded::Idle => match key {
+            "space" | "enter" => {
+                center.idle.toggle();
+                true
+            }
+            _ => false,
+        },
+        Expanded::Power => match key {
+            "left" => {
+                center.panel_selected = (center.panel_selected as isize - 1).rem_euclid(3) as usize;
+                true
+            }
+            "right" => {
+                center.panel_selected = (center.panel_selected + 1) % 3;
+                true
+            }
+            "enter" | "space" => {
+                super::header::trigger_power(center.panel_selected.min(2), cx);
+                true
+            }
+            _ => false,
+        },
+    }
+}
+
 pub fn render(
     expanded: Expanded,
     center: &mut ControlCenter,
@@ -22,11 +228,11 @@ pub fn render(
 ) -> AnyElement {
     match expanded {
         Expanded::Wifi => wifi(center, snapshot, theme, cx),
-        Expanded::Bluetooth => bluetooth(snapshot, theme),
-        Expanded::Vpn => vpn(snapshot, theme),
+        Expanded::Bluetooth => bluetooth(center.panel_selected, snapshot, theme),
+        Expanded::Vpn => vpn(center.panel_selected, snapshot, theme),
         Expanded::Performance => performance(snapshot),
         Expanded::Idle => center.idle.render(theme, cx),
-        Expanded::Power => super::header::power_actions(theme, cx),
+        Expanded::Power => super::header::power_actions(theme, center.panel_selected.min(2), cx),
     }
 }
 
@@ -123,7 +329,9 @@ fn wifi(
         .disabled(network.is_scanning_wifi)
         .on_click(|_, _, cx| cx.global::<AppState>().network.rescan_wifi());
 
-    let rows = visible_networks(&network.wifi_ap_list)
+    let networks = visible_networks(&network.wifi_ap_list);
+    let focused_idx = center.panel_selected.min(networks.len().saturating_sub(1));
+    let rows = networks
         .into_iter()
         .enumerate()
         .map(|(index, access_point)| {
@@ -134,13 +342,24 @@ fn wifi(
             {
                 return password_row(center, theme, cx);
             }
-            network_row(
+            let row = network_row(
                 index,
                 access_point,
                 network.connecting_wifi_ssid.as_deref(),
                 theme,
                 cx,
-            )
+            );
+            div()
+                .w_full()
+                .rounded(Radius::Medium.rems())
+                .border_1()
+                .border_color(if index == focused_idx {
+                    theme.primary()
+                } else {
+                    gpui::transparent_black()
+                })
+                .child(row)
+                .into_any_element()
         })
         .collect();
 
@@ -274,7 +493,7 @@ fn password_row(
         .into_any_element()
 }
 
-fn bluetooth(snapshot: &Snapshot, theme: &Theme) -> AnyElement {
+fn bluetooth(selected: usize, snapshot: &Snapshot, theme: &Theme) -> AnyElement {
     let network = &snapshot.network;
     if !network.bluetooth_enabled {
         return caption(theme, "Bluetooth is off").into_any_element();
@@ -296,6 +515,7 @@ fn bluetooth(snapshot: &Snapshot, theme: &Theme) -> AnyElement {
             .then(right.is_paired.cmp(&left.is_paired))
             .then(left.name.to_lowercase().cmp(&right.name.to_lowercase()))
     });
+    let focused_idx = selected.min(devices.len().saturating_sub(1));
     let rows = devices
         .into_iter()
         .enumerate()
@@ -358,7 +578,17 @@ fn bluetooth(snapshot: &Snapshot, theme: &Theme) -> AnyElement {
                     }),
                 );
             }
-            row.into_any_element()
+            div()
+                .w_full()
+                .rounded(Radius::Medium.rems())
+                .border_1()
+                .border_color(if index == focused_idx {
+                    theme.primary()
+                } else {
+                    gpui::transparent_black()
+                })
+                .child(row)
+                .into_any_element()
         })
         .collect();
 
@@ -385,7 +615,7 @@ fn manage_profiles() -> Button {
         })
 }
 
-fn vpn(snapshot: &Snapshot, theme: &Theme) -> AnyElement {
+fn vpn(selected: usize, snapshot: &Snapshot, theme: &Theme) -> AnyElement {
     let vpn = &snapshot.vpn;
     if vpn.profiles.is_empty() {
         return div()
@@ -398,6 +628,7 @@ fn vpn(snapshot: &Snapshot, theme: &Theme) -> AnyElement {
             .children(error_line(theme, vpn.error.as_ref()))
             .into_any_element();
     }
+    let focused_idx = selected.min(vpn.profiles.len().saturating_sub(1));
     let rows = vpn
         .profiles
         .iter()
@@ -408,7 +639,7 @@ fn vpn(snapshot: &Snapshot, theme: &Theme) -> AnyElement {
             let uuid = profile.uuid.clone();
             let state = profile.state;
             let edit = profile.uuid.clone();
-            ListRow::new(
+            let row = ListRow::new(
                 ElementId::named_usize("vpn-profile", index),
                 profile.name.clone(),
             )
@@ -419,7 +650,7 @@ fn vpn(snapshot: &Snapshot, theme: &Theme) -> AnyElement {
                 theme.text_muted()
             })
             .status(format!(
-                "{} · {}",
+                "{} {}",
                 profile.kind.label(),
                 profile.state.label()
             ))
@@ -442,8 +673,18 @@ fn vpn(snapshot: &Snapshot, theme: &Theme) -> AnyElement {
                         Shell::close(cx);
                         VpnService::edit(Some(&edit));
                     }),
-            )
-            .into_any_element()
+            );
+            div()
+                .w_full()
+                .rounded(Radius::Medium.rems())
+                .border_1()
+                .border_color(if index == focused_idx {
+                    theme.primary()
+                } else {
+                    gpui::transparent_black()
+                })
+                .child(row)
+                .into_any_element()
         })
         .collect();
     div()

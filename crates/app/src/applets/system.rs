@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, IntoElement, ParentElement, Render, Styled, Task, Window, div, relative,
-    svg,
+    AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render,
+    Styled, Task, Window, div, relative, svg,
 };
 use services::{AppState, system::UsageStatus};
 use ui::components::panel;
@@ -11,6 +11,7 @@ use ui::tokens::{IconSize, Spacing, TextSize, size, units};
 
 pub struct SystemApplet {
     usage: UsageStatus,
+    focus: FocusHandle,
     _poll: Task<()>,
 }
 
@@ -44,8 +45,13 @@ impl SystemApplet {
         });
         Self {
             usage: UsageStatus::default(),
+            focus: cx.focus_handle(),
             _poll: poll,
         }
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
@@ -125,6 +131,8 @@ impl Render for SystemApplet {
         let memory = (usage.memory_total_kib > 0)
             .then(|| usage.memory_used_kib as f32 / usage.memory_total_kib as f32);
         panel(&theme)
+            .id("system-applet")
+            .track_focus(&self.focus)
             .w_full()
             .child(meter(
                 &theme,

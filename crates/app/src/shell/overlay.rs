@@ -73,6 +73,7 @@ impl Overlay {
     fn width(&self, font_size: f32) -> Pixels {
         let units = match self.surface {
             Surface::Applet(kind) => kind.width(),
+            Surface::Launcher => size::UNIFIED_LAUNCHER_BAR,
             Surface::Polkit => size::PANEL,
         };
         units_to_pixels(units, font_size)
@@ -106,17 +107,31 @@ impl Render for Overlay {
         let gap = Spacing::Medium.pixels(font_size);
         let applet_gap = gap + hidden_bar;
         let inset = Spacing::XLarge.pixels(font_size);
-        let width = self.width(font_size);
+        let width = self.width(font_size).min((viewport.width - inset * 2.0).max(px(0.0)));
         let bottom = Shell::bar_position(cx) == BarEdge::Bottom;
-        let max_height = (viewport.height - gap - hidden_bar - inset).max(px(0.0));
+        let max_height = match self.surface {
+            Surface::Launcher => {
+                (viewport.height - units_to_pixels(size::LAUNCHER_OFFSET, font_size) - inset)
+                    .max(px(0.0))
+            }
+            _ => (viewport.height - gap - hidden_bar - inset).max(px(0.0)),
+        };
         let content = fade_in(
             ("overlay-content", self.generation),
-            div()
-                .id("overlay-scroll")
-                .w(width)
-                .max_h(max_height)
-                .overflow_y_scroll()
-                .child(self.content.view.clone()),
+            if self.surface == Surface::Launcher {
+                div()
+                    .id("overlay-scroll")
+                    .w(width)
+                    .max_h(max_height)
+                    .child(self.content.view.clone())
+            } else {
+                div()
+                    .id("overlay-scroll")
+                    .w(width)
+                    .max_h(max_height)
+                    .overflow_y_scroll()
+                    .child(self.content.view.clone())
+            },
         );
 
         let positioned = div()
@@ -128,6 +143,9 @@ impl Render for Overlay {
             Surface::Polkit => positioned
                 .top((viewport.height / 3.0).max(gap))
                 .left(((viewport.width - width) / 2.0).max(px(0.0))),
+            Surface::Launcher => positioned
+                .top(units_to_pixels(size::LAUNCHER_OFFSET, font_size))
+                .left(((viewport.width - width) / 2.0).max(inset)),
             Surface::Applet(kind) => positioned
                 .left(horizontal_offset(
                     self.anchor.or_else(|| kind.default_anchor(viewport.width)),

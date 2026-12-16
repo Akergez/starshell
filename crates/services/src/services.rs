@@ -39,7 +39,7 @@ pub use app_state::AppState;
 pub use clipboard::{ClipboardItem, ClipboardService, Snippet};
 pub use compositor::{CompositorService, KeyboardLayouts, WorkspaceInfo};
 pub use config::{
-    AppConfig, BarConfig, BarEdge, BarLayout, BarModule, ConfigService, Defaults, LockScreenConfig,
+    AppConfig, BarConfig, BarEdge, BarLayout, BarMode, BarModule, ConfigService, Defaults, LockScreenConfig,
     LockscreenConfig, MprisConfig, UIConfig, UiConfig,
 };
 #[cfg(feature = "gpui-shell")]

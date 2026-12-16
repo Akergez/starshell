@@ -5,15 +5,40 @@ use ui::theme::Theme;
 use ui::tokens::{IconSize, Spacing, TextSize};
 
 use super::{ControlCenter, Expanded};
-use crate::applets::AppletKind;
 use crate::bar::battery_icon;
 use crate::shell::state::Snapshot;
-use crate::shell::{Shell, Surface};
+use crate::shell::Shell;
+
+pub const HEADER_ACTIONS: usize = 2;
+
+pub fn trigger_header(
+    index: usize,
+    center: &mut ControlCenter,
+    cx: &mut Context<ControlCenter>,
+) {
+    match index {
+        0 => Shell::open_settings(cx),
+        1 => center.toggle_expanded(Expanded::Power, cx),
+        _ => {}
+    }
+}
+
+pub fn trigger_power(index: usize, cx: &mut Context<ControlCenter>) {
+    let action = match index {
+        0 => PowerAction::Sleep,
+        1 => PowerAction::Reboot,
+        2 => PowerAction::PowerOff,
+        _ => return,
+    };
+    Shell::close(cx);
+    action.run();
+}
 
 pub fn render(
     snapshot: &Snapshot,
     theme: &Theme,
     expanded: Option<Expanded>,
+    focused_header: Option<usize>,
     cx: &mut Context<ControlCenter>,
 ) -> AnyElement {
     let (icon, color, title, subtitle) = match snapshot.battery {
@@ -49,6 +74,18 @@ pub fn render(
             "AC".to_string(),
             "No battery".to_string(),
         ),
+    };
+
+    let wrap_btn = |index: usize, btn: IconButton| {
+        div()
+            .rounded_full()
+            .border_1()
+            .border_color(if focused_header == Some(index) {
+                theme.primary()
+            } else {
+                gpui::transparent_black()
+            })
+            .child(btn)
     };
 
     div()
@@ -88,25 +125,21 @@ pub fn render(
                 .text_color(theme.text_muted())
                 .child(subtitle),
         )
-        .child(
-            IconButton::new("wallpapers-button", "wallpaper.svg")
-                .variant(ButtonVariant::Secondary)
-                .tooltip("Wallpapers")
-                .on_click(|_, _, cx| Shell::replace(Surface::Applet(AppletKind::Wallpapers), cx)),
-        )
-        .child(
+        .child(wrap_btn(
+            0,
             IconButton::new("settings-button", "settings.svg")
                 .variant(ButtonVariant::Secondary)
                 .tooltip("Settings")
                 .on_click(|_, _, cx| Shell::open_settings(cx)),
-        )
-        .child(
+        ))
+        .child(wrap_btn(
+            1,
             IconButton::new("power-button", "power.svg")
                 .variant(ButtonVariant::Secondary)
                 .selected(expanded == Some(Expanded::Power))
                 .tooltip("Power")
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_expanded(Expanded::Power, cx))),
-        )
+        ))
         .into_any_element()
 }
 
@@ -132,23 +165,38 @@ impl PowerAction {
     }
 }
 
-pub fn power_actions(theme: &Theme, _cx: &mut Context<ControlCenter>) -> AnyElement {
-    let action = |id: &'static str,
+pub fn power_actions(
+    theme: &Theme,
+    selected: usize,
+    _cx: &mut Context<ControlCenter>,
+) -> AnyElement {
+    let action = |idx: usize,
+                  id: &'static str,
                   icon: &'static str,
                   label: &'static str,
                   variant: ButtonVariant,
                   action: PowerAction| {
-        div().flex_1().min_w_0().child(
-            Button::new(id)
-                .icon(icon)
-                .label(label)
-                .variant(variant)
-                .w_full(true)
-                .on_click(move |_, _, cx| {
-                    Shell::close(cx);
-                    action.run();
-                }),
-        )
+        div()
+            .flex_1()
+            .min_w_0()
+            .rounded(ui::tokens::Radius::Medium.rems())
+            .border_1()
+            .border_color(if idx == selected {
+                theme.primary()
+            } else {
+                gpui::transparent_black()
+            })
+            .child(
+                Button::new(id)
+                    .icon(icon)
+                    .label(label)
+                    .variant(variant)
+                    .w_full(true)
+                    .on_click(move |_, _, cx| {
+                        Shell::close(cx);
+                        action.run();
+                    }),
+            )
     };
     div()
         .flex()
@@ -156,6 +204,7 @@ pub fn power_actions(theme: &Theme, _cx: &mut Context<ControlCenter>) -> AnyElem
         .gap(Spacing::Small.rems())
         .text_color(theme.text())
         .child(action(
+            0,
             "power-sleep",
             "moon.svg",
             "Sleep",
@@ -163,6 +212,7 @@ pub fn power_actions(theme: &Theme, _cx: &mut Context<ControlCenter>) -> AnyElem
             PowerAction::Sleep,
         ))
         .child(action(
+            1,
             "power-reboot",
             "rotate-ccw.svg",
             "Reboot",
@@ -170,6 +220,7 @@ pub fn power_actions(theme: &Theme, _cx: &mut Context<ControlCenter>) -> AnyElem
             PowerAction::Reboot,
         ))
         .child(action(
+            2,
             "power-off",
             "power.svg",
             "Power off",

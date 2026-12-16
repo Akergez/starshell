@@ -128,7 +128,11 @@ impl RecordApplet {
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "enter" | "space" => self.primary(cx),
-            "s" if event.keystroke.modifiers.control => self.stop(cx),
+            "s" | "backspace" | "delete" => self.stop(cx),
+            "o" => {
+                Shell::close(cx);
+                SettingsPanel::open(cx);
+            }
             _ => return,
         }
         cx.stop_propagation();

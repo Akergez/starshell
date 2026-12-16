@@ -70,9 +70,11 @@ pub fn handle(command: IpcCommand, cx: &mut App) {
             Shell::close(cx);
             SettingsPanel::open(cx);
         }
-        IpcCommand::ToggleLauncher | IpcCommand::ShowLauncher => {
-            Shell::close(cx);
-            forward_to_launcher(command);
+        IpcCommand::ToggleLauncher => {
+            Shell::toggle(Surface::Launcher, Placement::default(), cx);
+        }
+        IpcCommand::ShowLauncher => {
+            Shell::open(Surface::Launcher, Placement::default(), cx);
         }
         IpcCommand::Lock => {
             Shell::close(cx);
@@ -90,12 +92,6 @@ pub fn handle(command: IpcCommand, cx: &mut App) {
         }
         IpcCommand::Quit => cx.quit(),
         _ => {}
-    }
-}
-
-pub fn forward_to_launcher(command: IpcCommand) {
-    if let Err(error) = services::send_ipc_command("starshell-launcher", &command) {
-        services::log_error!("Launcher", "starshell-launcher is not running: {error}");
     }
 }
 

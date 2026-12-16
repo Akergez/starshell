@@ -13,7 +13,9 @@ use gpui::{
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
     px,
 };
-use services::{AppState, BarEdge, DisplayCandidate, DisplayFailures, DisplayKey, DisplayTarget};
+use services::{
+    AppState, BarEdge, BarMode, DisplayCandidate, DisplayFailures, DisplayKey, DisplayTarget,
+};
 use ui::theme::Theme;
 use ui::tokens::{size, units_to_pixels};
 
@@ -24,6 +26,7 @@ use overlay::Overlay;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Surface {
     Applet(AppletKind),
+    Launcher,
     Polkit,
 }
 
@@ -345,6 +348,17 @@ impl Shell {
             if overlay_starved && let Some(surface) = surface {
                 cx.defer(move |cx| Self::open_now(surface, Placement { display, x }, cx));
             }
+        }
+
+        let bar_enabled = cx.global::<AppState>().config.get().bar.mode == BarMode::Bar;
+        if !bar_enabled {
+            for cover in alive {
+                let _ = cover
+                    .handle
+                    .update(cx, |_, window, _| window.remove_window());
+            }
+            cx.global_mut::<Shell>().bars = Vec::new();
+            return;
         }
 
         for target in &targets {

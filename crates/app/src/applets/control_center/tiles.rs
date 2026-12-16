@@ -175,10 +175,49 @@ pub fn state(kind: TileKind, snapshot: &Snapshot) -> TileState {
     }
 }
 
+pub fn toggle_tile(
+    kind: TileKind,
+    center: &mut ControlCenter,
+    snapshot: &Snapshot,
+    cx: &mut Context<ControlCenter>,
+) {
+    match kind {
+        TileKind::Wifi => {
+            cx.global::<AppState>().network.toggle_wifi();
+            ShellState::refresh_now(cx);
+        }
+        TileKind::Bluetooth => {
+            cx.global::<AppState>().network.toggle_bluetooth();
+            ShellState::refresh_now(cx);
+        }
+        TileKind::Vpn if !snapshot.vpn.profiles.is_empty() => {
+            cx.global::<AppState>().vpn.toggle();
+            ShellState::refresh_now(cx);
+        }
+        TileKind::Performance if snapshot.power_profile.is_some() => {
+            let power = &cx.global::<AppState>().power;
+            power.set_active_profile(next_profile(&power.get_active_profile()));
+            ShellState::refresh_now(cx);
+        }
+        TileKind::Microphone if !snapshot.audio.audio_sources.is_empty() => {
+            let system = cx.global::<AppState>().system.clone();
+            services::spawn_tokio(async move {
+                let _ = system.toggle_input_mute().await;
+            });
+        }
+        _ => {
+            if let Some(panel) = kind.panel() {
+                center.toggle_expanded(panel, cx);
+            }
+        }
+    }
+}
+
 pub fn tile(
     kind: TileKind,
     snapshot: &Snapshot,
     expanded: Option<Expanded>,
+    focused: bool,
     cx: &mut Context<ControlCenter>,
 ) -> AnyElement {
     let state = state(kind, snapshot);
@@ -186,7 +225,7 @@ pub fn tile(
     let mut tile = Tile::new(id, state.icon, state.title)
         .status(state.status)
         .active(state.active)
-        .expanded(kind.panel().is_some() && kind.panel() == expanded);
+        .expanded(focused || (kind.panel().is_some() && kind.panel() == expanded));
     if let Some(panel) = kind.panel() {
         tile = tile.on_expand(cx.listener(move |this, _, _, cx| this.toggle_expanded(panel, cx)));
     }

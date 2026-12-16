@@ -1,7 +1,7 @@
 use chrono::{Datelike, Local, NaiveDate};
 use gpui::{
-    Context, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    Window, div, prelude::FluentBuilder,
+    Context, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Render, Styled, Window, div, prelude::FluentBuilder,
 };
 use ui::components::{IconButton, panel};
 use ui::theme::Theme;
@@ -12,14 +12,41 @@ const WEEKDAYS: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 pub struct CalendarApplet {
     year: i32,
     month: u32,
+    focus: FocusHandle,
 }
 
 impl CalendarApplet {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         let today = Local::now().date_naive();
         Self {
             year: today.year(),
             month: today.month(),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "left" | "up" => {
+                self.shift(-1, cx);
+                cx.stop_propagation();
+            }
+            "right" | "down" => {
+                self.shift(1, cx);
+                cx.stop_propagation();
+            }
+            "t" | "enter" | "space" => {
+                let today = Local::now().date_naive();
+                self.year = today.year();
+                self.month = today.month();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            _ => {}
         }
     }
 
@@ -63,74 +90,92 @@ impl Render for CalendarApplet {
         let hover = theme.ghost_hover();
 
         panel(&theme)
+            .id("calendar-applet")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
             .w_full()
+            .items_center()
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(Spacing::XSmall.rems())
-                    .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(title))
-                    .child(
-                        IconButton::new("calendar-previous", "chevron-left.svg")
-                            .tooltip("Previous month")
-                            .on_click(cx.listener(|applet, _, _, cx| applet.shift(-1, cx))),
-                    )
-                    .child(
-                        IconButton::new("calendar-today", "calendar-days.svg")
-                            .tooltip("Today")
-                            .on_click(cx.listener(|applet, _, _, cx| {
-                                let today = Local::now().date_naive();
-                                applet.year = today.year();
-                                applet.month = today.month();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        IconButton::new("calendar-next", "chevron-right.svg")
-                            .tooltip("Next month")
-                            .on_click(cx.listener(|applet, _, _, cx| applet.shift(1, cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .text_size(small)
-                    .text_color(theme.text_muted())
-                    .children(WEEKDAYS.map(|day| cell(div()).child(day))),
-            )
-            .child(
-                div()
+                    .w_full()
+                    .max_w(units(size::PANEL))
                     .flex()
                     .flex_col()
-                    .gap(Spacing::XXSmall.rems())
-                    .children(days.chunks(7).enumerate().map(|(week, dates)| {
-                        div().flex().gap(Spacing::XXSmall.rems()).children(
-                            dates.iter().enumerate().map(|(weekday, date)| {
-                                let is_today = *date == today;
-                                let in_month = date.month() == self.month;
-                                cell(div())
-                                    .id(ElementId::named_usize("calendar-day", week * 7 + weekday))
-                                    .bg(if is_today {
-                                        theme.accent()
-                                    } else {
-                                        gpui::transparent_black()
-                                    })
-                                    .text_color(if is_today {
-                                        theme.on_accent()
-                                    } else if in_month {
-                                        theme.text()
-                                    } else {
-                                        theme.text_muted()
-                                    })
-                                    .when(!is_today, |cell| {
-                                        cell.hover(move |style| style.bg(hover)).transitions(
-                                            |transitions| transitions.bg(motion::fast_cubic()),
-                                        )
-                                    })
-                                    .child(date.day().to_string())
-                            }),
-                        )
-                    })),
+                    .gap(Spacing::Large.rems())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(Spacing::XSmall.rems())
+                            .child(div().flex_1().font_weight(FontWeight::MEDIUM).child(title))
+                            .child(
+                                IconButton::new("calendar-previous", "chevron-left.svg")
+                                    .tooltip("Previous month")
+                                    .on_click(
+                                        cx.listener(|applet, _, _, cx| applet.shift(-1, cx)),
+                                    ),
+                            )
+                            .child(
+                                IconButton::new("calendar-today", "calendar-days.svg")
+                                    .tooltip("Today")
+                                    .on_click(cx.listener(|applet, _, _, cx| {
+                                        let today = Local::now().date_naive();
+                                        applet.year = today.year();
+                                        applet.month = today.month();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                IconButton::new("calendar-next", "chevron-right.svg")
+                                    .tooltip("Next month")
+                                    .on_click(cx.listener(|applet, _, _, cx| applet.shift(1, cx))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .text_size(small)
+                            .text_color(theme.text_muted())
+                            .children(WEEKDAYS.map(|day| cell(div()).child(day))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(Spacing::XXSmall.rems())
+                            .children(days.chunks(7).enumerate().map(|(week, dates)| {
+                                div().flex().gap(Spacing::XXSmall.rems()).children(
+                                    dates.iter().enumerate().map(|(weekday, date)| {
+                                        let is_today = *date == today;
+                                        let in_month = date.month() == self.month;
+                                        cell(div())
+                                            .id(ElementId::named_usize(
+                                                "calendar-day",
+                                                week * 7 + weekday,
+                                            ))
+                                            .bg(if is_today {
+                                                theme.accent()
+                                            } else {
+                                                gpui::transparent_black()
+                                            })
+                                            .text_color(if is_today {
+                                                theme.on_accent()
+                                            } else if in_month {
+                                                theme.text()
+                                            } else {
+                                                theme.text_muted()
+                                            })
+                                            .when(!is_today, |cell| {
+                                                cell.hover(move |style| style.bg(hover))
+                                                    .transitions(|transitions| {
+                                                        transitions.bg(motion::fast_cubic())
+                                                    })
+                                            })
+                                            .child(date.day().to_string())
+                                    }),
+                                )
+                            })),
+                    ),
             )
     }
 }

@@ -147,6 +147,25 @@ impl ClipboardApplet {
                 };
                 self.switch_tab(tab, cx);
             }
+            "left" | "right" if plain && self.search.is_empty() => {
+                let tab = match self.model.tab {
+                    ClipboardTab::History => ClipboardTab::Snippets,
+                    ClipboardTab::Snippets => ClipboardTab::History,
+                };
+                self.switch_tab(tab, cx);
+            }
+            "delete" if plain && self.model.tab == ClipboardTab::History => {
+                if let Some(&index) = self.model.filtered.get(self.model.selected) {
+                    let id = self.model.items[index].id.clone();
+                    self.request(Request::Remove(id), cx);
+                }
+            }
+            "p" if modifiers.control && self.model.tab == ClipboardTab::History => {
+                if let Some(&index) = self.model.filtered.get(self.model.selected) {
+                    let item = self.model.items[index].clone();
+                    self.request(Request::Pin(item), cx);
+                }
+            }
             "up" | "down" if plain => {
                 self.model
                     .navigate(if event.keystroke.key == "up" { -1 } else { 1 });

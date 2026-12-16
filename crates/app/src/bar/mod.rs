@@ -1,18 +1,18 @@
 mod icons;
 
 use gpui::{
-    AnyElement, App, Context, DisplayId, DurationWithEasing, ElementId, Entity, ExternalPaths,
-    FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, img,
+    App, Context, DisplayId, DurationWithEasing, ElementId, Entity, FontWeight, Hsla,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, img,
     prelude::FluentBuilder, svg,
 };
-use services::{AppState, BarConfig, BarEdge, BarLayout, BarModule, IpcCommand, RecordStatus};
-use ui::theme::{Theme, mix};
+use services::{AppState, BarConfig, BarEdge, BarLayout, BarModule};
+use ui::theme::Theme;
 use ui::tokens::{IconSize, Spacing, TextSize, motion, size, units};
 
-use crate::applets::AppletKind;
+use crate::applets::registry::{self, BarContext};
 use crate::shell::state::{ShellState, Snapshot};
-use crate::shell::{Placement, Shell, Surface};
+use crate::shell::{Shell, Surface};
 
 pub use icons::{battery_icon, network_icon, volume_icon};
 
@@ -147,7 +147,7 @@ impl Bar {
     }
 }
 
-struct Chip {
+pub(crate) struct Chip {
     id: ElementId,
     icon: Option<SharedString>,
     icon_color: Option<Hsla>,
@@ -160,7 +160,7 @@ struct Chip {
 impl gpui::prelude::FluentBuilder for Chip {}
 
 impl Chip {
-    fn new(id: impl Into<ElementId>) -> Self {
+    pub(crate) fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
             icon: None,
@@ -172,37 +172,37 @@ impl Chip {
         }
     }
 
-    fn icon(mut self, icon: impl Into<SharedString>) -> Self {
+    pub(crate) fn icon(mut self, icon: impl Into<SharedString>) -> Self {
         self.icon = Some(icon.into());
         self
     }
 
-    fn icon_color(mut self, color: Hsla) -> Self {
+    pub(crate) fn icon_color(mut self, color: Hsla) -> Self {
         self.icon_color = Some(color);
         self
     }
 
-    fn image(mut self, path: Option<std::path::PathBuf>) -> Self {
+    pub(crate) fn image(mut self, path: Option<std::path::PathBuf>) -> Self {
         self.image = path;
         self
     }
 
-    fn label(mut self, label: impl Into<SharedString>) -> Self {
+    pub(crate) fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
         self
     }
 
-    fn selected(mut self, selected: bool) -> Self {
+    pub(crate) fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
     }
 
-    fn max_width(mut self, width: f32) -> Self {
+    pub(crate) fn max_width(mut self, width: f32) -> Self {
         self.max_width = Some(width);
         self
     }
 
-    fn render(self, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    pub(crate) fn render(self, theme: &Theme) -> gpui::Stateful<gpui::Div> {
         let base = if self.selected {
             theme.secondary_container()
         } else {
@@ -271,373 +271,6 @@ impl Chip {
 }
 
 impl Bar {
-    fn toggle(
-        &self,
-        surface: Surface,
-    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
-        let display = self.display;
-        move |event, _, cx| {
-            cx.stop_propagation();
-            Shell::toggle(surface, Placement::at(display, event.position.x), cx);
-        }
-    }
-
-    fn applet_chip(
-        &self,
-        kind: AppletKind,
-        chip: Chip,
-        theme: &Theme,
-        current: Option<Surface>,
-    ) -> AnyElement {
-        chip.selected(current == Some(Surface::Applet(kind)))
-            .render(theme)
-            .on_mouse_down(MouseButton::Left, self.toggle(Surface::Applet(kind)))
-            .into_any_element()
-    }
-
-    fn module(
-        &self,
-        module: BarModule,
-        snapshot: &Snapshot,
-        theme: &Theme,
-        current: Option<Surface>,
-        cx: &App,
-    ) -> Option<AnyElement> {
-        Some(match module {
-            BarModule::Launcher => Chip::new("bar-launcher")
-                .icon("layout-grid.svg")
-                .render(theme)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                    Shell::close(cx);
-                    crate::shell::ipc::forward_to_launcher(IpcCommand::ToggleLauncher);
-                })
-                .into_any_element(),
-            BarModule::Workspaces => self.workspaces(snapshot, theme),
-            BarModule::Media => {
-                let player = snapshot.player()?;
-                let title = if player.artist.is_empty() {
-                    player.title.clone()
-                } else {
-                    format!("{} — {}", player.title, player.artist)
-                };
-                self.applet_chip(
-                    AppletKind::Media,
-                    Chip::new("bar-media")
-                        .icon(if player.is_playing {
-                            "music.svg"
-                        } else {
-                            "pause.svg"
-                        })
-                        .label(title)
-                        .max_width(240.0),
-                    theme,
-                    current,
-                )
-            }
-            BarModule::Clock => self.applet_chip(
-                AppletKind::Calendar,
-                Chip::new("bar-clock").label(format!("{}  {}", snapshot.date, snapshot.time)),
-                theme,
-                current,
-            ),
-            BarModule::Tray => self.tray(snapshot, theme, cx)?,
-            BarModule::Notifications => {
-                let chip = Chip::new("bar-notifications").icon(if snapshot.do_not_disturb {
-                    "bell-off.svg"
-                } else if snapshot.notification_count > 0 {
-                    "bell-ring.svg"
-                } else {
-                    "bell.svg"
-                });
-                let chip = if snapshot.notification_count > 0 {
-                    chip.label(snapshot.notification_count.to_string())
-                } else {
-                    chip
-                };
-                self.applet_chip(AppletKind::Notifications, chip, theme, current)
-            }
-            BarModule::Clipboard => self.applet_chip(
-                AppletKind::Clipboard,
-                Chip::new("bar-clipboard").icon("clipboard-list.svg"),
-                theme,
-                current,
-            ),
-            BarModule::Recorder => {
-                let chip = Chip::new("bar-record");
-                let chip = match snapshot.record {
-                    RecordStatus::Stopped => chip.icon("video.svg"),
-                    status => chip
-                        .icon(if status == RecordStatus::Paused {
-                            "pause.svg"
-                        } else {
-                            "video.svg"
-                        })
-                        .icon_color(theme.error())
-                        .label(format!(
-                            "{}:{:02}",
-                            snapshot.record_seconds / 60,
-                            snapshot.record_seconds % 60
-                        )),
-                };
-                self.applet_chip(AppletKind::Record, chip, theme, current)
-            }
-            BarModule::Shelf => {
-                let chip = Chip::new("bar-shelf").icon("folder.svg");
-                let chip = if snapshot.shelf_count > 0 {
-                    chip.label(snapshot.shelf_count.to_string())
-                } else {
-                    chip
-                };
-                chip.selected(current == Some(Surface::Applet(AppletKind::Shelf)))
-                    .render(theme)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        self.toggle(Surface::Applet(AppletKind::Shelf)),
-                    )
-                    .on_drop(|paths: &ExternalPaths, _, cx| {
-                        cx.global::<AppState>().shelf.add_paths(paths.paths());
-                        ShellState::refresh_now(cx);
-                    })
-                    .into_any_element()
-            }
-            BarModule::KeyboardLayout => Chip::new("bar-keyboard-layout")
-                .label(snapshot.keyboard_layout.clone()?)
-                .render(theme)
-                .font_weight(FontWeight::MEDIUM)
-                .on_click(|_, _, cx| {
-                    cx.global::<AppState>().compositor.switch_keyboard_layout();
-                })
-                .into_any_element(),
-            BarModule::System => self.applet_chip(
-                AppletKind::System,
-                Chip::new("bar-system").icon("cpu.svg"),
-                theme,
-                current,
-            ),
-            BarModule::Audio => {
-                let audio = &snapshot.audio;
-                self.applet_chip(
-                    AppletKind::Audio,
-                    Chip::new("bar-audio")
-                        .icon(volume_icon(audio.volume, audio.is_muted))
-                        .when(audio.is_muted, |chip| chip.icon_color(theme.error())),
-                    theme,
-                    current,
-                )
-            }
-            BarModule::Displays => {
-                if snapshot.displays.is_empty() && snapshot.keyboard_backlights.is_empty() {
-                    return None;
-                }
-                self.applet_chip(
-                    AppletKind::Displays,
-                    Chip::new("bar-displays").icon("sun.svg"),
-                    theme,
-                    current,
-                )
-            }
-            BarModule::ControlCenter => self.status(snapshot, theme, current),
-        })
-    }
-
-    fn workspaces(&self, snapshot: &Snapshot, theme: &Theme) -> AnyElement {
-        let mut workspaces: Vec<_> = snapshot
-            .workspaces
-            .iter()
-            .filter(|workspace| !workspace.is_special)
-            .cloned()
-            .collect();
-        if workspaces.is_empty() {
-            workspaces.push(snapshot.current_workspace.clone());
-        }
-        workspaces.sort_by_key(|workspace| workspace.num);
-        let current = snapshot.current_workspace.id;
-        div()
-            .flex()
-            .items_center()
-            .gap(Spacing::XXSmall.rems())
-            .p(Spacing::XXSmall.rems())
-            .rounded_full()
-            .bg(theme.surface_container_high())
-            .children(workspaces.into_iter().map(|workspace| {
-                let id = workspace.id;
-                let is_current = id == current;
-                let base = if is_current {
-                    theme.primary()
-                } else {
-                    gpui::transparent_black()
-                };
-                let hover = if is_current {
-                    mix(base, theme.text(), 0.12)
-                } else {
-                    theme.state_hover(theme.surface_container_high())
-                };
-                let foreground = if is_current {
-                    theme.on_primary()
-                } else {
-                    theme.text_muted()
-                };
-                div()
-                    .id(ElementId::named_usize(
-                        "bar-workspace",
-                        workspace.num.max(0) as usize,
-                    ))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .h(units(size::BAR_CHIP - 4.0))
-                    .min_w(units(if is_current {
-                        size::BAR_CHIP + 4.0
-                    } else {
-                        size::BAR_CHIP - 4.0
-                    }))
-                    .px(if is_current {
-                        Spacing::Medium.rems()
-                    } else {
-                        Spacing::Small.rems()
-                    })
-                    .rounded_full()
-                    .bg(base)
-                    .text_color(foreground)
-                    .text_size(TextSize::Small.pixels(theme.font_size))
-                    .font_weight(if is_current {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .transitions(|transitions| {
-                        transitions
-                            .bg(motion::fast_cubic())
-                            .text_color(motion::fast_cubic())
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, _, cx| {
-                        cx.global::<AppState>().compositor.switch_workspace(id);
-                    })
-                    .child(workspace.num.to_string())
-            }))
-            .into_any_element()
-    }
-
-    fn tray(&self, snapshot: &Snapshot, theme: &Theme, _cx: &App) -> Option<AnyElement> {
-        if snapshot.tray.is_empty() {
-            return None;
-        }
-        let display = self.display;
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap(Spacing::XXSmall.rems())
-                .children(snapshot.tray.iter().enumerate().map(|(index, item)| {
-                    let image = item
-                        .icon_file_path
-                        .clone()
-                        .map(std::path::PathBuf::from)
-                        .or_else(|| services::icons::resolve_icon_name(&item.icon_name));
-                    let chip = Chip::new(ElementId::named_usize("bar-tray", index));
-                    let chip = if image.is_some() {
-                        chip.image(image)
-                    } else {
-                        chip.icon("package.svg")
-                    };
-                    let has_menu = !item.menu_items.is_empty();
-                    chip.render(theme)
-                        .on_click(move |_, _, cx| {
-                            cx.global::<AppState>().sni_host.activate_item(index);
-                        })
-                        .on_mouse_down(MouseButton::Right, move |event, _, cx| {
-                            cx.stop_propagation();
-                            if has_menu {
-                                Shell::toggle(
-                                    Surface::Applet(AppletKind::TrayMenu(index)),
-                                    Placement::at(display, event.position.x),
-                                    cx,
-                                );
-                            }
-                        })
-                }))
-                .into_any_element(),
-        )
-    }
-
-    fn status(&self, snapshot: &Snapshot, theme: &Theme, current: Option<Surface>) -> AnyElement {
-        let network = &snapshot.network;
-        let mut icons: Vec<(SharedString, Hsla)> =
-            vec![(network_icon(network).into(), theme.text())];
-        if network.bluetooth_enabled {
-            icons.push(("bluetooth.svg".into(), theme.text()));
-        }
-        if snapshot.vpn.active().is_some() {
-            icons.push(("lock.svg".into(), theme.accent()));
-        }
-        if snapshot.capture.microphone_in_use {
-            icons.push(("mic.svg".into(), theme.warning()));
-        }
-        if snapshot.capture.camera_in_use {
-            icons.push(("camera.svg".into(), theme.warning()));
-        }
-        let battery = snapshot.battery;
-        let selected = current == Some(Surface::Applet(AppletKind::ControlCenter));
-        let base = if selected {
-            theme.primary_container()
-        } else {
-            theme.surface_container_high()
-        };
-        let foreground = if selected {
-            theme.on_primary_container()
-        } else {
-            theme.text()
-        };
-        let mut chip = Chip::new("bar-control-center")
-            .selected(selected)
-            .render(theme)
-            .bg(base)
-            .text_color(foreground)
-            .gap(Spacing::Small.rems())
-            .children(icons.into_iter().map(|(icon, color)| {
-                svg()
-                    .path(icon)
-                    .flex_shrink_0()
-                    .size(IconSize::Small.rems())
-                    .text_color(if selected {
-                        theme.on_primary_container()
-                    } else {
-                        color
-                    })
-            }));
-        if let Some(battery) = battery {
-            let color = if battery.is_critical() {
-                theme.error()
-            } else if battery.is_charging {
-                theme.success()
-            } else if battery.is_low() {
-                theme.warning()
-            } else if selected {
-                theme.on_primary_container()
-            } else {
-                theme.text()
-            };
-            chip = chip
-                .child(
-                    svg()
-                        .path(battery_icon(&battery))
-                        .flex_shrink_0()
-                        .size(IconSize::Small.rems())
-                        .text_color(color),
-                )
-                .child(format!("{}%", battery.percentage));
-        }
-        chip.on_mouse_down(
-            MouseButton::Left,
-            self.toggle(Surface::Applet(AppletKind::ControlCenter)),
-        )
-        .into_any_element()
-    }
-
     fn section(
         &self,
         modules: &[BarModule],
@@ -646,6 +279,12 @@ impl Bar {
         current: Option<Surface>,
         cx: &App,
     ) -> gpui::Div {
+        let ctx = BarContext {
+            display: self.display,
+            snapshot,
+            theme,
+            current,
+        };
         div()
             .flex()
             .items_center()
@@ -653,7 +292,7 @@ impl Bar {
             .children(
                 modules
                     .iter()
-                    .filter_map(|module| self.module(*module, snapshot, theme, current, cx)),
+                    .filter_map(|module| registry::applet(*module).render_bar(&ctx, cx)),
             )
     }
 }

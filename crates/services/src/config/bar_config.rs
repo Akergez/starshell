@@ -2,6 +2,14 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
+pub enum BarMode {
+    #[default]
+    Bar,
+    Launcher,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
 pub enum BarEdge {
     #[default]
     Top,
@@ -121,6 +129,7 @@ impl BarLayout {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BarConfig {
+    pub mode: BarMode,
     pub height: f32,
     pub edge: BarEdge,
     pub autohide: bool,
@@ -131,6 +140,7 @@ pub struct BarConfig {
 impl Default for BarConfig {
     fn default() -> Self {
         Self {
+            mode: BarMode::Bar,
             height: Self::DEFAULT_HEIGHT,
             edge: BarEdge::Top,
             autohide: false,

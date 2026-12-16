@@ -20,6 +20,7 @@ struct Reply {
 
 pub struct NotificationsApplet {
     items: Vec<NotificationItem>,
+    selected: usize,
     reply: Option<Reply>,
     focus: FocusHandle,
     _changes: Task<()>,
@@ -45,6 +46,7 @@ impl NotificationsApplet {
         items.reverse();
         Self {
             items,
+            selected: 0,
             reply: None,
             focus: cx.focus_handle(),
             _changes: listener,
@@ -113,22 +115,91 @@ impl NotificationsApplet {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(reply) = self.reply.as_mut() else {
-            return;
-        };
-        match event.keystroke.key.as_str() {
-            "escape" => self.reply = None,
-            "enter" => self.send_reply(cx),
-            _ if reply.pending => return,
-            _ => {
-                if !reply.input.handle_key_down(event, cx) {
-                    return;
+        if let Some(reply) = self.reply.as_mut() {
+            match event.keystroke.key.as_str() {
+                "escape" => self.reply = None,
+                "enter" => self.send_reply(cx),
+                _ if reply.pending => return,
+                _ => {
+                    if !reply.input.handle_key_down(event, cx) {
+                        return;
+                    }
+                    reply.failed = false;
                 }
-                reply.failed = false;
             }
+            cx.stop_propagation();
+            cx.notify();
+            return;
         }
-        cx.stop_propagation();
-        cx.notify();
+
+        let key = event.keystroke.key.as_str();
+        let has_items = !self.items.is_empty();
+        let total = 1 + self.items.len() + usize::from(has_items);
+        let idx = self.selected.min(total - 1);
+
+        match key {
+            "m" | "d" => {
+                NotificationStore::global().toggle_dnd();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "c" if has_items => {
+                NotificationStore::global().clear_all_notifications();
+                self.selected = 0;
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "up" => {
+                self.selected = (idx as isize - 1).rem_euclid(total as isize) as usize;
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "down" => {
+                self.selected = (idx + 1) % total;
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "delete" | "backspace" if idx >= 1 && idx <= self.items.len() => {
+                let id = self.items[idx - 1].id;
+                NotificationStore::global().remove_notification(id);
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "space" | "enter" => {
+                if idx == 0 {
+                    NotificationStore::global().toggle_dnd();
+                } else if idx <= self.items.len() {
+                    let item = &self.items[idx - 1];
+                    let has_reply = item
+                        .actions
+                        .iter()
+                        .any(|(action_key, _)| action_key == crate::notifications::REPLY_ACTION);
+                    if has_reply {
+                        self.start_reply(item.id, cx);
+                    } else if let Some((action_key, _)) = item.actions.first() {
+                        NotificationStore::global()
+                            .invoke_action(item.id, action_key.clone());
+                    }
+                } else if has_items {
+                    NotificationStore::global().clear_all_notifications();
+                    self.selected = 0;
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "r" if idx >= 1 && idx <= self.items.len() => {
+                let item = &self.items[idx - 1];
+                let has_reply = item
+                    .actions
+                    .iter()
+                    .any(|(action_key, _)| action_key == crate::notifications::REPLY_ACTION);
+                if has_reply {
+                    self.start_reply(item.id, cx);
+                    cx.stop_propagation();
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -137,12 +208,15 @@ impl Render for NotificationsApplet {
         let theme = cx.global::<Theme>().clone();
         let store = NotificationStore::global();
         let entity = cx.entity().downgrade();
-        let cards = self.items.iter().map(|item| {
+        let has_items = !self.items.is_empty();
+        let total = 1 + self.items.len() + usize::from(has_items);
+        let selected = self.selected.min(total - 1);
+        let cards = self.items.iter().enumerate().map(|(index, item)| {
             let entity = entity.clone();
             let card = render_card(item, &theme, move |id, cx| {
                 let _ = entity.update(cx, |applet, cx| applet.start_reply(id, cx));
             });
-            match self.reply.as_ref().filter(|reply| reply.id == item.id) {
+            let inner = match self.reply.as_ref().filter(|reply| reply.id == item.id) {
                 Some(reply) => card
                     .child(
                         div()
@@ -173,7 +247,18 @@ impl Render for NotificationsApplet {
                     )
                     .into_any_element(),
                 None => card.into_any_element(),
-            }
+            };
+            div()
+                .w_full()
+                .rounded(ui::tokens::Radius::Large.rems())
+                .border_1()
+                .border_color(if selected == index + 1 {
+                    theme.primary()
+                } else {
+                    gpui::transparent_black()
+                })
+                .child(inner)
+                .into_any_element()
         });
 
         panel(&theme)
@@ -186,6 +271,15 @@ impl Render for NotificationsApplet {
                     .flex()
                     .items_center()
                     .gap(Spacing::Medium.rems())
+                    .px(Spacing::Small.rems())
+                    .py(Spacing::XSmall.rems())
+                    .rounded(ui::tokens::Radius::Medium.rems())
+                    .border_1()
+                    .border_color(if selected == 0 {
+                        theme.primary()
+                    } else {
+                        gpui::transparent_black()
+                    })
                     .child(div().flex_1().child("Notifications"))
                     .child(
                         div()
@@ -217,13 +311,24 @@ impl Render for NotificationsApplet {
                             .children(cards),
                     )
                     .child(
-                        Button::new("notifications-clear")
-                            .label("Clear all")
-                            .variant(ButtonVariant::Outline)
-                            .w_full(true)
-                            .on_click(|_, _, _| {
-                                NotificationStore::global().clear_all_notifications()
-                            }),
+                        div()
+                            .w_full()
+                            .rounded(ui::tokens::Radius::Medium.rems())
+                            .border_1()
+                            .border_color(if selected == self.items.len() + 1 {
+                                theme.primary()
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .child(
+                                Button::new("notifications-clear")
+                                    .label("Clear all")
+                                    .variant(ButtonVariant::Outline)
+                                    .w_full(true)
+                                    .on_click(|_, _, _| {
+                                        NotificationStore::global().clear_all_notifications()
+                                    }),
+                            ),
                     )
             })
     }

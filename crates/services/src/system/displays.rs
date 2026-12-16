@@ -105,6 +105,23 @@ impl DisplayService {
         let _ = self.requests.send((id.to_string(), level.to_string()));
     }
 
+    pub fn step_keyboard_brightness(&self, id: &str, delta: i32) {
+        let mut keyboards = (**self.keyboard_backlights.load()).clone();
+        let Some(keyboard) = keyboards.iter_mut().find(|keyboard| keyboard.id == id) else {
+            return;
+        };
+        let level = if keyboard.max <= 10 {
+            let current = keyboard.level_for(keyboard.brightness) as i64;
+            (current + delta.signum() as i64).clamp(0, keyboard.max as i64) as u64
+        } else {
+            let next_percent = (keyboard.brightness as i32 + delta).clamp(0, 100) as u32;
+            keyboard.level_for(next_percent)
+        };
+        keyboard.brightness = keyboard.percent_of(level);
+        self.keyboard_backlights.store(Arc::new(keyboards));
+        let _ = self.requests.send((id.to_string(), level.to_string()));
+    }
+
     pub fn set_all(&self, percent: u32) {
         for display in self.get_displays().iter() {
             self.set_brightness(&display.id, percent);

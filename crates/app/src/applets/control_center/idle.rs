@@ -75,7 +75,7 @@ impl IdlePanel {
         }
     }
 
-    fn toggle(&mut self) {
+    pub(super) fn toggle(&mut self) {
         if self.pending {
             return;
         }

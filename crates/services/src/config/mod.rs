@@ -5,7 +5,7 @@ pub mod mpris_config;
 pub mod record_config;
 pub mod ui_config;
 
-pub use bar_config::{BarConfig, BarEdge, BarLayout, BarModule};
+pub use bar_config::{BarConfig, BarEdge, BarLayout, BarMode, BarModule};
 pub use defaults::Defaults;
 pub use lock_screen_config::{LockScreenConfig, LockscreenConfig};
 pub use mpris_config::MprisConfig;

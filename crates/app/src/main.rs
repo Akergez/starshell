@@ -73,7 +73,9 @@ fn run_application() {
         }
     });
 
-    let app = application().with_assets(Assets {});
+    let app = application()
+        .with_assets(Assets {})
+        .with_quit_mode(gpui::QuitMode::Explicit);
 
     app.run(|cx| {
         let font_data = assets::load_fonts();

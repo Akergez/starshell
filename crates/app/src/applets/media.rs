@@ -1,6 +1,7 @@
 use gpui::{
-    AnyElement, Context, ElementId, Entity, FontWeight, IntoElement, ParentElement, Render, Styled,
-    Subscription, Window, div, img, prelude::FluentBuilder, svg,
+    AnyElement, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, Styled, Subscription, Window, div, img,
+    prelude::FluentBuilder, svg,
 };
 use services::{MediaTrack, MprisService};
 use ui::components::{Button, ButtonVariant, IconButton, Slider, caption, panel};
@@ -12,6 +13,7 @@ use crate::shell::state::ShellState;
 pub struct MediaApplet {
     state: Entity<ShellState>,
     selected: Option<String>,
+    focus: FocusHandle,
     _positions: services::PositionWatch,
     _observe: Subscription,
 }
@@ -23,8 +25,59 @@ impl MediaApplet {
         Self {
             state,
             selected: None,
+            focus: cx.focus_handle(),
             _positions: cx.global::<services::AppState>().mpris.watch_positions(),
             _observe: observe,
+        }
+    }
+
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let snapshot = self.state.read(cx).snapshot.clone();
+        let players: Vec<MediaTrack> = snapshot
+            .players
+            .iter()
+            .filter(|player| player.has_media)
+            .cloned()
+            .collect();
+        let current = self
+            .selected
+            .as_ref()
+            .and_then(|bus| players.iter().find(|player| &player.bus_name == bus))
+            .or_else(|| snapshot.player());
+        let Some(track) = current else {
+            return;
+        };
+        let bus = track.bus_name.clone();
+        match event.keystroke.key.as_str() {
+            "space" | "enter" => {
+                play_pause(bus);
+                cx.stop_propagation();
+            }
+            "left" => {
+                previous(bus);
+                cx.stop_propagation();
+            }
+            "right" => {
+                next(bus);
+                cx.stop_propagation();
+            }
+            "up" | "down" if players.len() > 1 => {
+                let idx = players
+                    .iter()
+                    .position(|player| player.bus_name == bus)
+                    .unwrap_or(0);
+                let delta: isize = if event.keystroke.key == "up" { -1 } else { 1 };
+                let next_idx =
+                    (idx as isize + delta).rem_euclid(players.len() as isize) as usize;
+                self.selected = Some(players[next_idx].bus_name.clone());
+                cx.stop_propagation();
+                cx.notify();
+            }
+            _ => {}
         }
     }
 }
@@ -96,6 +149,8 @@ impl Render for MediaApplet {
             .cloned();
         let Some(track) = track else {
             return panel(&theme)
+                .id("media-empty")
+                .track_focus(&self.focus)
                 .w_full()
                 .child(caption(&theme, "Nothing is playing"))
                 .into_any_element();
@@ -117,6 +172,9 @@ impl Render for MediaApplet {
             .collect();
 
         panel(&theme)
+            .id("media-applet")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
             .w_full()
             .when(players.len() > 1, |panel| {
                 panel.child(

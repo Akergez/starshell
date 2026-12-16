@@ -6,9 +6,11 @@ pub mod common;
 pub mod control_center;
 pub mod displays;
 pub mod emoji;
+pub mod launcher;
 pub mod media;
 pub mod notifications;
 pub mod record;
+pub mod registry;
 pub mod shelf;
 pub mod system;
 pub mod tray_menu;
@@ -62,6 +64,19 @@ impl AppletKind {
 
 pub fn build(surface: Surface, window: &mut Window, cx: &mut Context<Overlay>) -> Content {
     match surface {
+        Surface::Launcher => {
+            if let registry::AppletGui::View { build_bar, .. } =
+                registry::applet(services::BarModule::Launcher).gui()
+            {
+                build_bar(window, cx)
+            } else {
+                let view = cx.new(|cx| launcher::UnifiedLauncher::new(window, cx));
+                Content {
+                    focus: Some(view.read(cx).focus_handle()),
+                    view: view.into(),
+                }
+            }
+        }
         Surface::Applet(AppletKind::ControlCenter) => {
             let view = cx.new(|cx| control_center::ControlCenter::new(window, cx));
             Content {
