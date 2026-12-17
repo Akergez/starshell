@@ -37,6 +37,10 @@ pub fn init(cx: &mut App) {
     cx.set_global(Surfaces::default());
 }
 
+pub fn is_locked(cx: &App) -> bool {
+    cx.global::<Surfaces>().locked
+}
+
 fn signal_locked(reported: &AtomicBool) {
     if !reported.swap(true, Ordering::AcqRel) {
         let _ = writeln!(std::io::stdout(), "LOCKED");
@@ -131,6 +135,9 @@ fn cover_new_displays(cx: &mut App) {
 
 fn cover_display(display: DisplayId, bounds: Bounds<Pixels>, cx: &mut App) {
     let reported = cx.global::<Surfaces>().reported.clone();
+    // Only the first cover starts fingerprint auth — otherwise every display
+    // would spawn its own pam_fprintd process and claim the reader.
+    let auto_fingerprint = cx.global::<Surfaces>().windows.is_empty();
     let opened = cx.open_window(window_options(display, bounds), |window, cx| {
         window.set_rem_size(cx.global::<Theme>().font_size());
         window.on_next_frame(move |_, _| {
@@ -139,6 +146,11 @@ fn cover_display(display: DisplayId, bounds: Bounds<Pixels>, cx: &mut App) {
         let view = cx.new(LockScreen::new);
         let focus = view.read(cx).focus_handle.clone();
         window.focus(&focus, cx);
+        if auto_fingerprint {
+            view.update(cx, |screen, cx| {
+                screen.start_fingerprint(cx);
+            });
+        }
         view
     });
     match opened {

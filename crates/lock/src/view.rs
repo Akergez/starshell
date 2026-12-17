@@ -2,7 +2,7 @@ use gpui::{ColorExt, Context, KeyDownEvent, Render, Window, div, img, prelude::*
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use ui::components::InputState;
+use ui::components::{Button, ButtonSize, ButtonVariant, InputState};
 use ui::theme::Theme;
 use ui::tokens::{IconSize, Radius, Spacing, TextSize, size, units};
 
@@ -14,6 +14,8 @@ pub struct LockScreen {
     pub password_input: InputState,
     auth_failed: bool,
     is_checking: bool,
+    fingerprint_checking: bool,
+    fingerprint_status: Option<String>,
     pub focus_handle: gpui::FocusHandle,
     pub entry_start_time: Option<Instant>,
     last_track_key: String,
@@ -50,6 +52,8 @@ impl LockScreen {
             password_input: InputState::new("").with_masked(true).with_focused(true),
             auth_failed: false,
             is_checking: false,
+            fingerprint_checking: false,
+            fingerprint_status: None,
             focus_handle,
             entry_start_time: None,
             last_track_key: String::new(),
@@ -136,6 +140,74 @@ impl LockScreen {
                 } else {
                     this.auth_failed = true;
                     this.password_input.clear();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Start a separate PAM process for fingerprint authentication. pam_fprintd
+    /// cannot run in the same stack as the password prompt, so the lock screen
+    /// relays its messages here and unlocks when the reader matches.
+    pub fn start_fingerprint(&mut self, cx: &mut Context<Self>) {
+        if self.fingerprint_checking || self.is_checking {
+            return;
+        }
+
+        self.fingerprint_checking = true;
+        self.fingerprint_status = Some("Place your finger on the sensor".to_string());
+        self.auth_failed = false;
+        cx.notify();
+
+        let username = self.username.clone();
+        let (msg_tx, mut msg_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<bool>();
+
+        std::thread::spawn(move || {
+            let ok = match services::PamService::authenticate_fingerprint(&username, msg_tx) {
+                Ok(valid) => valid,
+                Err(error) => {
+                    services::log_error!("PAM", "Fingerprint authentication failed: {error:#}");
+                    false
+                }
+            };
+            let _ = done_tx.send(ok);
+        });
+
+        cx.spawn(async move |this, cx| {
+            let mut done_rx = Box::pin(done_rx);
+            let mut messages_open = true;
+            let success = tokio::time::timeout(Duration::from_secs(40), async {
+                loop {
+                    tokio::select! {
+                        maybe_msg = msg_rx.recv(), if messages_open => {
+                            match maybe_msg {
+                                Some(text) => {
+                                    let _ = this.update(cx, |screen, cx| {
+                                        screen.fingerprint_status = Some(text);
+                                        cx.notify();
+                                    });
+                                }
+                                None => messages_open = false,
+                            }
+                        }
+                        result = &mut done_rx => break result.unwrap_or(false),
+                    }
+                }
+            })
+            .await
+            .unwrap_or(false);
+
+            let _ = this.update(cx, |screen, cx| {
+                screen.fingerprint_checking = false;
+                if success {
+                    cx.defer(|cx| crate::surfaces::close_all(cx));
+                } else {
+                    let hint = screen.fingerprint_status.take().unwrap_or_else(|| {
+                        "No fingerprint match — enter your password".to_string()
+                    });
+                    screen.fingerprint_status = Some(hint);
                     cx.notify();
                 }
             });
@@ -382,7 +454,27 @@ impl Render for LockScreen {
                         &self.password_input,
                         self.auth_failed,
                         self.is_checking,
-                    )),
+                    ))
+                    .child(
+                        Button::new("lockscreen-fingerprint")
+                            .icon("fingerprint.svg")
+                            .label("Fingerprint")
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::Sm)
+                            .disabled(self.fingerprint_checking || self.is_checking)
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.start_fingerprint(cx);
+                            })),
+                    )
+                    .when_some(self.fingerprint_status.clone(), |this, status| {
+                        this.child(
+                            div()
+                                .font_family(theme.font_family())
+                                .text_size(TextSize::XSmall.pixels(theme.font_size))
+                                .text_color(theme.text().opacity(0.7))
+                                .child(status),
+                        )
+                    }),
             );
 
         div()
@@ -410,7 +502,11 @@ impl Render for LockScreen {
 
                 match key {
                     "enter" | "return" | "numpad_enter" | "kp_enter" | "numpadenter" => {
-                        this.submit_password(cx);
+                        if this.password_input.text().is_empty() {
+                            this.start_fingerprint(cx);
+                        } else {
+                            this.submit_password(cx);
+                        }
                     }
                     _ => {
                         if this.password_input.handle_key_down(event, cx) {
