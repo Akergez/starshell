@@ -148,6 +148,7 @@ fn cover_display(display: DisplayId, bounds: Bounds<Pixels>, cx: &mut App) {
         window.focus(&focus, cx);
         if auto_fingerprint {
             view.update(cx, |screen, cx| {
+                screen.watch_resume(cx);
                 screen.start_fingerprint(cx);
             });
         }

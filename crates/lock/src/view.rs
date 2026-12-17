@@ -9,6 +9,10 @@ use ui::tokens::{IconSize, Radius, Spacing, TextSize, size, units};
 use crate::components::{render_auth_form, render_clock, render_lyrics};
 use crate::state::LockState;
 
+/// After suspend the sensor can re-register a few seconds after the wake
+/// signal, so a few short retries let the first touch after opening the lid work.
+const MAX_FINGERPRINT_RETRIES: u32 = 4;
+
 pub struct LockScreen {
     pub username: String,
     pub password_input: InputState,
@@ -16,6 +20,7 @@ pub struct LockScreen {
     is_checking: bool,
     fingerprint_checking: bool,
     fingerprint_status: Option<String>,
+    fingerprint_generation: u64,
     pub focus_handle: gpui::FocusHandle,
     pub entry_start_time: Option<Instant>,
     last_track_key: String,
@@ -54,6 +59,7 @@ impl LockScreen {
             is_checking: false,
             fingerprint_checking: false,
             fingerprint_status: None,
+            fingerprint_generation: 0,
             focus_handle,
             entry_start_time: None,
             last_track_key: String::new(),
@@ -66,6 +72,36 @@ impl LockScreen {
         };
         screen.init_fallback_blur();
         screen
+    }
+
+    /// fprintd cancels the capture when the sensor disappears at sleep, so the
+    /// attempt running before suspend is already dead. Watch logind's resume
+    /// signal and start a fresh one before the user touches the reader.
+    pub fn watch_resume(&mut self, cx: &mut Context<Self>) {
+        let mut resume_rx = services::idle::subscribe_resume();
+        cx.spawn(async move |this, cx| {
+            loop {
+                match resume_rx.recv().await {
+                    Ok(()) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+                // Give libfprint a moment to re-register the sensor.
+                cx.background_executor()
+                    .timer(Duration::from_millis(700))
+                    .await;
+                let _ = this.update(cx, |screen, cx| {
+                    if crate::surfaces::is_locked(cx) {
+                        services::log_info!(
+                            "Lock",
+                            "Resume detected, restarting fingerprint authentication"
+                        );
+                        screen.restart_fingerprint(cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn init_fallback_blur(&mut self) {
@@ -147,14 +183,31 @@ impl LockScreen {
         .detach();
     }
 
-    /// Start a separate PAM process for fingerprint authentication. pam_fprintd
-    /// cannot run in the same stack as the password prompt, so the lock screen
-    /// relays its messages here and unlocks when the reader matches.
+    /// User-initiated start (button or Enter with an empty password field).
     pub fn start_fingerprint(&mut self, cx: &mut Context<Self>) {
         if self.fingerprint_checking || self.is_checking {
             return;
         }
+        self.begin_fingerprint(cx, self.fingerprint_generation.wrapping_add(1), 0);
+    }
 
+    /// Force a fresh attempt after resume, dropping the stale one from before
+    /// suspend even if it never reported back.
+    pub fn restart_fingerprint(&mut self, cx: &mut Context<Self>) {
+        self.fingerprint_generation = self.fingerprint_generation.wrapping_add(1);
+        self.fingerprint_checking = false;
+        self.fingerprint_status = None;
+        self.begin_fingerprint(cx, self.fingerprint_generation, 0);
+    }
+
+    /// Start a separate PAM process for fingerprint authentication. pam_fprintd
+    /// cannot run in the same stack as the password prompt, so the lock screen
+    /// relays its messages here and unlocks when the reader matches.
+    fn begin_fingerprint(&mut self, cx: &mut Context<Self>, generation: u64, attempt: u32) {
+        if self.fingerprint_checking || self.is_checking || !crate::surfaces::is_locked(cx) {
+            return;
+        }
+        self.fingerprint_generation = generation;
         self.fingerprint_checking = true;
         self.fingerprint_status = Some("Place your finger on the sensor".to_string());
         self.auth_failed = false;
@@ -185,8 +238,10 @@ impl LockScreen {
                             match maybe_msg {
                                 Some(text) => {
                                     let _ = this.update(cx, |screen, cx| {
-                                        screen.fingerprint_status = Some(text);
-                                        cx.notify();
+                                        if screen.fingerprint_generation == generation {
+                                            screen.fingerprint_status = Some(text);
+                                            cx.notify();
+                                        }
                                     });
                                 }
                                 None => messages_open = false,
@@ -200,6 +255,9 @@ impl LockScreen {
             .unwrap_or(false);
 
             let _ = this.update(cx, |screen, cx| {
+                if screen.fingerprint_generation != generation {
+                    return;
+                }
                 screen.fingerprint_checking = false;
                 if success {
                     cx.defer(|cx| crate::surfaces::close_all(cx));
@@ -211,6 +269,19 @@ impl LockScreen {
                     cx.notify();
                 }
             });
+
+            // A suspend can kill the capture; the sensor may only come back a
+            // few seconds later. Retry briefly so the first touch works.
+            if !success && attempt < MAX_FINGERPRINT_RETRIES {
+                cx.background_executor()
+                    .timer(Duration::from_millis(600 + 600 * u64::from(attempt)))
+                    .await;
+                let _ = this.update(cx, |screen, cx| {
+                    if screen.fingerprint_generation == generation && crate::surfaces::is_locked(cx) {
+                        screen.begin_fingerprint(cx, generation, attempt + 1);
+                    }
+                });
+            }
         })
         .detach();
     }
