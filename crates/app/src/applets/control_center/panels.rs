@@ -268,7 +268,7 @@ fn error_line(theme: &Theme, error: Option<&String>) -> Option<AnyElement> {
     error.map(|error| {
         div()
             .w_full()
-            .text_size(TextSize::Small.pixels(theme.font_size))
+            .text_size(TextSize::Small.rems())
             .text_color(theme.error())
             .child(error.clone())
             .into_any_element()
@@ -459,7 +459,7 @@ fn password_row(
         .child(
             div()
                 .truncate()
-                .text_size(TextSize::Small.pixels(theme.font_size))
+                .text_size(TextSize::Small.rems())
                 .child(prompt.ssid.clone()),
         )
         .child(
