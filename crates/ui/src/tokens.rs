@@ -5,6 +5,7 @@ use gpui::{Pixels, Rems, px, rems};
 pub const REFERENCE_FONT_SIZE: f32 = 13.0;
 pub const DEFAULT_FONT_SIZE: f32 = 15.0;
 pub const MINIMUM_TEXT_SIZE: f32 = 12.0;
+pub const CONTROL_CENTER_SCALE: f32 = 0.8;
 
 pub fn units(value: f32) -> Rems {
     rems(value / REFERENCE_FONT_SIZE)
@@ -101,6 +102,10 @@ impl TextSize {
     pub fn pixels(self, font_size: f32) -> Pixels {
         px((font_size * self.fraction()).max(MINIMUM_TEXT_SIZE).round())
     }
+
+    pub fn rems(self) -> Rems {
+        rems(self.fraction())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +149,7 @@ pub mod size {
     pub const PANEL_MIN_HEIGHT: f32 = 160.0;
     pub const VIEWPORT_INSET: f32 = 48.0;
     pub const TILE: f32 = 60.0;
+    pub const CONTROL_CENTER_TILE: f32 = 48.0;
     pub const CONTROL: f32 = 34.0;
     pub const PERCENTAGE_LABEL: f32 = 36.0;
     pub const APPLICATION_ICON: f32 = 28.0;

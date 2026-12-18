@@ -344,6 +344,8 @@ impl Render for ControlCenter {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::handle_key))
             .w_full()
+            .gap(Spacing::Small.rems())
+            .p(Spacing::Large.rems())
             .child(header::render(&snapshot, &theme, expanded, focused_header, cx))
             .when(expanded == Some(Expanded::Power), |panel| {
                 panel.child(reveal(
@@ -355,7 +357,7 @@ impl Render for ControlCenter {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(Spacing::Medium.rems())
+                    .gap(Spacing::XSmall.rems())
                     .children(grid),
             )
             .child(divider(&theme))

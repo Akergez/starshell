@@ -6,10 +6,10 @@ use gpui::{
 use services::BarEdge;
 use ui::components::fade_in;
 use ui::theme::Theme;
-use ui::tokens::{Spacing, size, units_to_pixels};
+use ui::tokens::{CONTROL_CENTER_SCALE, Spacing, size, units_to_pixels};
 
 use super::{Shell, Surface};
-use crate::applets;
+use crate::applets::{self, AppletKind};
 
 pub struct Content {
     pub view: AnyView,
@@ -85,6 +85,13 @@ impl Overlay {
         };
         units_to_pixels(units, font_size)
     }
+
+    fn scale(&self) -> f32 {
+        match self.surface {
+            Surface::Applet(AppletKind::ControlCenter) => CONTROL_CENTER_SCALE,
+            _ => 1.0,
+        }
+    }
 }
 
 pub fn horizontal_offset(
@@ -103,7 +110,8 @@ pub fn horizontal_offset(
 impl Render for Overlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
-        let font_size = theme.font_size;
+        let font_size = theme.font_size * self.scale();
+        window.set_rem_size(px(font_size));
         let viewport = window.viewport_size();
         let bar = cx.global::<services::AppState>().config.get().bar.clone();
         let hidden_bar = if bar.autohide {
@@ -171,7 +179,7 @@ impl Render for Overlay {
             .track_focus(&self.focus)
             .size_full()
             .font_family(theme.font_family())
-            .text_size(theme.font_size())
+            .text_size(px(font_size))
             .text_color(theme.text())
             .on_key_down(cx.listener(|overlay, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && overlay.surface != Surface::Polkit {
