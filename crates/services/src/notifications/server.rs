@@ -34,18 +34,22 @@ async fn resolve_sender_pid(
     connection: Option<&zbus::Connection>,
     sender: Option<&zbus::names::OwnedUniqueName>,
 ) -> Option<u32> {
-    let (connection, sender) = (connection?, sender?);
-    let reply = tokio::time::timeout(
-        Duration::from_millis(100),
-        connection.call_method(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            Some("org.freedesktop.DBus"),
-            "GetConnectionUnixProcessID",
-            &(sender.as_str(),),
-        ),
-    )
+    let (connection, sender) = (connection?.clone(), sender?.as_str().to_owned());
+    let reply = crate::spawn_tokio(async move {
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            connection.call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                "GetConnectionUnixProcessID",
+                &(sender,),
+            ),
+        )
+        .await
+    })
     .await
+    .ok()?
     .ok()?
     .ok()?;
     reply.body().deserialize::<u32>().ok().filter(|pid| *pid > 0)
