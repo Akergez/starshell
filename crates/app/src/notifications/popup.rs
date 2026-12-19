@@ -63,8 +63,6 @@ fn sync(cx: &mut App) {
     }
 }
 
-const POPUP_WIDTH_FACTOR: f32 = 1.15;
-
 fn popup_font_size(cx: &App) -> f32 {
     let scale = cx
         .global::<services::AppState>()
@@ -77,7 +75,7 @@ fn popup_font_size(cx: &App) -> f32 {
 }
 
 fn popup_width(cx: &App) -> Pixels {
-    units_to_pixels(size::PANEL * POPUP_WIDTH_FACTOR, popup_font_size(cx))
+    units_to_pixels(size::PANEL, popup_font_size(cx))
 }
 
 fn window_options(cx: &App) -> WindowOptions {
