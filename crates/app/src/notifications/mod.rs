@@ -10,6 +10,21 @@ use ui::theme::Theme;
 use ui::tokens::{IconSize, Spacing, TextSize, units};
 
 pub const REPLY_ACTION: &str = "inline-reply";
+const MAX_BODY_LINES: usize = 4;
+
+fn clamp_lines(text: &str, max_lines: usize) -> String {
+    let mut lines = text.lines();
+    let kept: Vec<&str> = lines.by_ref().take(max_lines).collect();
+    if lines.next().is_some() {
+        let mut out = kept.join("\n");
+        let trimmed_len = out.trim_end().len();
+        out.truncate(trimmed_len);
+        out.push('…');
+        out
+    } else {
+        text.to_string()
+    }
+}
 
 pub fn icon(item: &NotificationItem, theme: &Theme) -> AnyElement {
     let path = if item.app_icon.is_empty() {
@@ -118,8 +133,9 @@ pub fn render_card(
                                         div()
                                             .text_size(small)
                                             .text_color(theme.text_muted())
-                                            .line_clamp(4)
-                                            .child(item.body.clone()),
+                                            .overflow_hidden()
+                                            .line_clamp(MAX_BODY_LINES)
+                                            .child(clamp_lines(&item.body, MAX_BODY_LINES)),
                                     )
                                 }),
                         ),
