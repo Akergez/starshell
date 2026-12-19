@@ -9,7 +9,8 @@ use ui::components::{
 use ui::theme::Theme;
 use ui::tokens::{Spacing, TextSize, size, units};
 
-use crate::notifications::render_card;
+use crate::notifications::{open_notification, render_card};
+use crate::shell::Shell;
 
 struct Reply {
     id: u32,
@@ -213,9 +214,17 @@ impl Render for NotificationsApplet {
         let selected = self.selected.min(total - 1);
         let cards = self.items.iter().enumerate().map(|(index, item)| {
             let entity = entity.clone();
-            let card = render_card(item, &theme, move |id, cx| {
-                let _ = entity.update(cx, |applet, cx| applet.start_reply(id, cx));
-            });
+            let card = render_card(
+                item,
+                &theme,
+                |item, cx| {
+                    Shell::close(cx);
+                    open_notification(item, cx);
+                },
+                move |id, cx| {
+                    let _ = entity.update(cx, |applet, cx| applet.start_reply(id, cx));
+                },
+            );
             let inner = match self.reply.as_ref().filter(|reply| reply.id == item.id) {
                 Some(reply) => card
                     .child(

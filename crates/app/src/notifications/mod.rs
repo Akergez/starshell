@@ -1,10 +1,10 @@
 pub mod popup;
 
 use gpui::{
-    AnyElement, App, ElementId, FontWeight, IntoElement, ParentElement, Styled, div, img,
-    prelude::FluentBuilder, svg,
+    AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, div, img, prelude::FluentBuilder, svg,
 };
-use services::{NotificationItem, NotificationStore};
+use services::{AppState, NotificationItem, NotificationStore};
 use ui::components::{Button, ButtonSize, ButtonVariant, IconButton, card};
 use ui::theme::Theme;
 use ui::tokens::{IconSize, Spacing, TextSize, units};
@@ -40,12 +40,26 @@ pub fn age(item: &NotificationItem) -> String {
     }
 }
 
+pub fn open_notification(item: &NotificationItem, cx: &mut App) {
+    let target = item.target();
+    let compositor = cx.global::<AppState>().compositor.clone();
+    services::spawn_blocking(move || {
+        compositor.focus_notification_target(&target);
+    });
+    let store = NotificationStore::global();
+    if !store.activate_default_action(item.id) {
+        store.remove_notification(item.id);
+    }
+}
+
 pub fn render_card(
     item: &NotificationItem,
     theme: &Theme,
+    on_open: impl Fn(&NotificationItem, &mut App) + Clone + 'static,
     on_reply: impl Fn(u32, &mut App) + Clone + 'static,
 ) -> gpui::Div {
     let id = item.id;
+    let item_for_open = item.clone();
     let small = TextSize::Small.pixels(theme.font_size);
     let actions: Vec<(String, String)> = item
         .actions
@@ -60,44 +74,55 @@ pub fn render_card(
                 .flex()
                 .items_start()
                 .gap(Spacing::Medium.rems())
-                .child(icon(item, theme))
                 .child(
                     div()
+                        .id(ElementId::named_usize("notification-open", id as usize))
                         .flex()
-                        .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .gap(Spacing::XXSmall.rems())
+                        .items_start()
+                        .gap(Spacing::Medium.rems())
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| on_open(&item_for_open, cx))
+                        .child(icon(item, theme))
                         .child(
                             div()
                                 .flex()
-                                .gap(Spacing::Small.rems())
-                                .text_size(small)
-                                .text_color(theme.text_muted())
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(Spacing::XXSmall.rems())
                                 .child(
                                     div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(item.app_name.clone()),
+                                        .flex()
+                                        .gap(Spacing::Small.rems())
+                                        .text_size(small)
+                                        .text_color(theme.text_muted())
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(item.app_name.clone()),
+                                        )
+                                        .child(age(item)),
                                 )
-                                .child(age(item)),
-                        )
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .truncate()
-                                .child(item.summary.clone()),
-                        )
-                        .when(!item.body.is_empty(), |column| {
-                            column.child(
-                                div()
-                                    .text_size(small)
-                                    .text_color(theme.text_muted())
-                                    .line_clamp(4)
-                                    .child(item.body.clone()),
-                            )
-                        }),
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .truncate()
+                                        .child(item.summary.clone()),
+                                )
+                                .when(!item.body.is_empty(), |column| {
+                                    column.child(
+                                        div()
+                                            .text_size(small)
+                                            .text_color(theme.text_muted())
+                                            .line_clamp(4)
+                                            .child(item.body.clone()),
+                                    )
+                                }),
+                        ),
                 )
                 .child(
                     IconButton::new(

@@ -39,6 +39,9 @@ pub trait Compositor: Send + Sync {
         vec![]
     }
     fn switch_workspace(&self, _id: i64) {}
+    fn focus_notification_target(&self, _target: &crate::NotificationTarget) -> bool {
+        false
+    }
     fn request_layer_focus(&self) {}
     fn switch_keyboard_layout(&self) {}
     fn logout(&self) -> futures::future::BoxFuture<'_, anyhow::Result<()>> {
@@ -252,6 +255,10 @@ impl CompositorService {
 
     pub fn switch_workspace(&self, id: i64) {
         self.compositor.switch_workspace(id);
+    }
+
+    pub fn focus_notification_target(&self, target: &crate::NotificationTarget) -> bool {
+        self.compositor.focus_notification_target(target)
     }
 
     pub fn get_keyboard_layouts(&self) -> Arc<KeyboardLayouts> {

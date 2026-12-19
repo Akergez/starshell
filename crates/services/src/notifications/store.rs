@@ -68,6 +68,18 @@ impl NotificationStore {
         actions: Vec<String>,
         sender: Option<zbus::names::OwnedUniqueName>,
     ) -> u32 {
+        self.add_notification_with_metadata(content, timeout_ms, actions, sender, None, None)
+    }
+
+    pub(crate) fn add_notification_with_metadata(
+        &self,
+        content: (String, String, String, String),
+        timeout_ms: i32,
+        actions: Vec<String>,
+        sender: Option<zbus::names::OwnedUniqueName>,
+        desktop_entry: Option<String>,
+        sender_pid: Option<u32>,
+    ) -> u32 {
         let mut senders = self
             .senders
             .lock()
@@ -95,6 +107,8 @@ impl NotificationStore {
             id,
             app_name,
             app_icon,
+            desktop_entry,
+            sender_pid,
             summary,
             body,
             actions: actions
@@ -183,6 +197,20 @@ impl NotificationStore {
             if let Some(received_at) = item.received_at.checked_add(paused_duration) {
                 item.received_at = received_at;
             }
+        }
+    }
+
+    pub fn activate_default_action(&self, id: u32) -> bool {
+        let has_default = self.items.lock().is_ok_and(|items| {
+            items
+                .iter()
+                .any(|item| item.id == id && item.has_default_action())
+        });
+        if has_default && self.connection.get().is_some() {
+            self.invoke_action(id, "default".to_string());
+            true
+        } else {
+            false
         }
     }
 
