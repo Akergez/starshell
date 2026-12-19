@@ -63,8 +63,8 @@ pub use mpris::{MediaTrack, MprisService, PositionWatch};
 pub use notifications::{NotificationItem, NotificationStore, start_notification_server};
 pub use pam::PamService;
 pub use polkit::{
-    PolkitAuthRequest, PolkitService, authenticate_user, pop_polkit_request, push_polkit_request,
-    start_polkit_agent,
+    PolkitAuthRequest, PolkitHelperEvent, PolkitService, authenticate_user, pop_polkit_request,
+    push_polkit_request, start_interactive_auth, start_polkit_agent,
 };
 pub use power::{BatteryStatus, PowerProfile, PowerService};
 pub use record::{
