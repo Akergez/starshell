@@ -107,26 +107,62 @@ pub fn render_card(
                                 .flex_1()
                                 .min_w_0()
                                 .gap(Spacing::XXSmall.rems())
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap(Spacing::Small.rems())
-                                        .text_size(small)
-                                        .text_color(theme.text_muted())
-                                        .child(
+                                .when(
+                                    item.app_name
+                                        .trim()
+                                        .eq_ignore_ascii_case(item.summary.trim()),
+                                    |column| {
+                                        column.child(
                                             div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .child(item.app_name.clone()),
+                                                .flex()
+                                                .items_baseline()
+                                                .gap(Spacing::Small.rems())
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .truncate()
+                                                        .child(item.summary.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(small)
+                                                        .text_color(theme.text_muted())
+                                                        .child(age(item)),
+                                                ),
                                         )
-                                        .child(age(item)),
+                                    },
                                 )
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .truncate()
-                                        .child(item.summary.clone()),
+                                .when(
+                                    !item
+                                        .app_name
+                                        .trim()
+                                        .eq_ignore_ascii_case(item.summary.trim()),
+                                    |column| {
+                                        column
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .gap(Spacing::Small.rems())
+                                                    .text_size(small)
+                                                    .text_color(theme.text_muted())
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .child(item.app_name.clone()),
+                                                    )
+                                                    .child(age(item)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .truncate()
+                                                    .child(item.summary.clone()),
+                                            )
+                                    },
                                 )
                                 .when(!item.body.is_empty(), |column| {
                                     column.child(
