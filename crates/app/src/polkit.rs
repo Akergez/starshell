@@ -3,7 +3,7 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement, Render, Styled, Task, Window, div,
     prelude::FluentBuilder, svg,
 };
-use services::{AppState, PolkitAuthRequest};
+use services::{AppState, PolkitAuthRequest, PolkitHelperEvent};
 use ui::components::{Button, ButtonVariant, Input, InputState, caption, panel};
 use ui::theme::Theme;
 use ui::tokens::{IconSize, Spacing, TextSize};
@@ -16,8 +16,12 @@ pub struct PolkitAgent {
     request: Option<PolkitAuthRequest>,
     responder: Option<Responder>,
     password: InputState,
+    status: Option<String>,
     error: Option<String>,
     authenticating: bool,
+    awaiting_prompt: bool,
+    pending_password: Option<String>,
+    password_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     focus: FocusHandle,
     authentication: Option<tokio::task::JoinHandle<()>>,
     response: Option<Task<()>>,
@@ -47,8 +51,12 @@ impl PolkitAgent {
                 request: None,
                 responder: None,
                 password: InputState::new("").with_masked(true).with_focused(true),
+                status: None,
                 error: None,
                 authenticating: false,
+                awaiting_prompt: false,
+                pending_password: None,
+                password_tx: None,
                 focus: cx.focus_handle(),
                 authentication: None,
                 response: None,
@@ -64,6 +72,87 @@ impl PolkitAgent {
 
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus.clone()
+    }
+
+    fn start_helper(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.authentication.take() {
+            handle.abort();
+        }
+        self.response = None;
+        self.password_tx = None;
+        self.awaiting_prompt = false;
+
+        let Some(request) = &self.request else {
+            return;
+        };
+        let user = request.user_name.clone();
+        let cookie = request.cookie.clone();
+        let response_cookie = cookie.clone();
+
+        let (pwd_tx, mut evt_rx, handle) = services::start_interactive_auth(user, cookie);
+        self.password_tx = Some(pwd_tx);
+        self.authentication = Some(handle);
+        self.response = Some(cx.spawn(async move |this, cx| {
+            while let Some(event) = evt_rx.recv().await {
+                let keep_going = this
+                    .update(cx, |agent, cx| {
+                        if agent
+                            .request
+                            .as_ref()
+                            .is_none_or(|req| req.cookie != response_cookie)
+                        {
+                            return false;
+                        }
+                        match event {
+                            PolkitHelperEvent::Info(msg) => {
+                                agent.status = Some(msg);
+                                cx.notify();
+                                true
+                            }
+                            PolkitHelperEvent::Prompt { .. } => {
+                                agent.awaiting_prompt = true;
+                                if let Some(pending) = agent.pending_password.take() {
+                                    if let Some(tx) = &agent.password_tx {
+                                        let _ = tx.send(pending);
+                                        agent.authenticating = true;
+                                        agent.awaiting_prompt = false;
+                                        agent.status = Some("Checking password…".to_string());
+                                    }
+                                } else {
+                                    agent.authenticating = false;
+                                }
+                                cx.notify();
+                                true
+                            }
+                            PolkitHelperEvent::Finished(result) => {
+                                agent.authenticating = false;
+                                agent.awaiting_prompt = false;
+                                agent.pending_password = None;
+                                agent.password_tx = None;
+                                agent.authentication = None;
+                                match result {
+                                    Ok(()) => {
+                                        agent.finish(Ok(()));
+                                        agent.process_requests(cx);
+                                    }
+                                    Err(err) => {
+                                        agent.error = Some(err);
+                                        agent.status = None;
+                                        // Restart helper so user can retry with fingerprint or password.
+                                        agent.start_helper(cx);
+                                    }
+                                }
+                                cx.notify();
+                                false
+                            }
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
     }
 
     fn process_requests(&mut self, cx: &mut Context<Self>) {
@@ -92,7 +181,11 @@ impl PolkitAgent {
                 self.request = Some(request);
                 self.responder = Some(responder);
                 self.password.clear();
+                self.status = None;
                 self.error = None;
+                self.authenticating = false;
+                self.pending_password = None;
+                self.start_helper(cx);
                 break;
             }
         }
@@ -109,11 +202,15 @@ impl PolkitAgent {
             authentication.abort();
         }
         self.response = None;
+        self.password_tx = None;
+        self.awaiting_prompt = false;
+        self.pending_password = None;
         if let Some(responder) = self.responder.take() {
             let _ = responder.send(result);
         }
         self.request = None;
         self.password.clear();
+        self.status = None;
         self.error = None;
         self.authenticating = false;
     }
@@ -127,50 +224,29 @@ impl PolkitAgent {
         if self.authenticating || self.password.is_empty() {
             return;
         }
-        let Some(request) = &self.request else {
+        if self.request.is_none() {
             return;
-        };
-        let user = request.user_name.clone();
-        let cookie = request.cookie.clone();
-        let response_cookie = cookie.clone();
+        }
         let password = self.password.text();
         self.password.clear();
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        self.authenticating = true;
         self.error = None;
-        self.authentication = Some(services::spawn_tokio(async move {
-            let result = tokio::time::timeout(
-                std::time::Duration::from_secs(30),
-                services::authenticate_user(&user, &cookie, &password),
-            )
-            .await
-            .unwrap_or(Err("Authentication timed out".to_string()));
-            let _ = sender.send(result);
-        }));
-        self.response = Some(cx.spawn(async move |this, cx| {
-            let Ok(result) = receiver.await else {
-                return;
-            };
-            let _ = this.update(cx, |agent, cx| {
-                if agent
-                    .request
-                    .as_ref()
-                    .is_none_or(|request| request.cookie != response_cookie)
-                {
-                    return;
-                }
-                agent.authenticating = false;
-                agent.authentication = None;
-                match result {
-                    Ok(()) => {
-                        agent.finish(Ok(()));
-                        agent.process_requests(cx);
-                    }
-                    Err(error) => agent.error = Some(error),
-                }
-                cx.notify();
-            });
-        }));
+        self.authenticating = true;
+
+        if self.awaiting_prompt {
+            if let Some(tx) = &self.password_tx {
+                let _ = tx.send(password);
+                self.awaiting_prompt = false;
+                self.status = Some("Checking password…".to_string());
+            } else {
+                self.pending_password = Some(password);
+                self.start_helper(cx);
+            }
+        } else {
+            self.pending_password = Some(password);
+            if self.authentication.is_none() {
+                self.start_helper(cx);
+            }
+        }
         cx.notify();
     }
 
@@ -239,6 +315,15 @@ impl Render for PolkitAgent {
                     ),
             )
             .child(caption(&theme, message).whitespace_normal())
+            .when_some(self.status.clone(), |panel, status| {
+                panel.child(
+                    div()
+                        .text_size(TextSize::Small.pixels(theme.font_size))
+                        .text_color(theme.accent())
+                        .whitespace_normal()
+                        .child(status),
+                )
+            })
             .child(
                 Input::from_state("polkit-password", &self.password)
                     .placeholder(placeholder)

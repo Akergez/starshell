@@ -406,7 +406,7 @@ async fn authenticate_via_socket(
     let stream = tokio::net::UnixStream::connect(POLKIT_AGENT_HELPER_SOCKET)
         .await
         .map_err(|e| {
-            format!("No se pudo conectar al socket de Polkit ({POLKIT_AGENT_HELPER_SOCKET}): {e}")
+            format!("Failed to connect to Polkit socket ({POLKIT_AGENT_HELPER_SOCKET}): {e}")
         })?;
 
     let (read_half, mut write_half) = stream.into_split();
@@ -418,17 +418,17 @@ async fn authenticate_via_socket(
     write_half
         .write_all(format!("{user_name}\n").as_bytes())
         .await
-        .map_err(|e| format!("Error enviando usuario al socket de Polkit: {e}"))?;
+        .map_err(|e| format!("Failed to send user to Polkit socket: {e}"))?;
 
     write_half
         .write_all(format!("{cookie}\n").as_bytes())
         .await
-        .map_err(|e| format!("Error enviando cookie al socket de Polkit: {e}"))?;
+        .map_err(|e| format!("Failed to send cookie to Polkit socket: {e}"))?;
 
     write_half
         .flush()
         .await
-        .map_err(|e| format!("Error en flush inicial hacia socket de Polkit: {e}"))?;
+        .map_err(|e| format!("Failed to flush Polkit socket: {e}"))?;
 
     let mut last_error_msg: Option<String> = None;
     let mut line = String::new();
@@ -438,11 +438,11 @@ async fn authenticate_via_socket(
         let bytes_read = reader
             .read_line(&mut line)
             .await
-            .map_err(|e| format!("Error leyendo respuesta del socket de Polkit: {e}"))?;
+            .map_err(|e| format!("Failed to read response from Polkit socket: {e}"))?;
 
         if bytes_read == 0 {
             return Err(last_error_msg.unwrap_or_else(|| {
-                "El servicio de autenticación cerró la conexión sin confirmar el acceso."
+                "Authentication service closed the connection without confirming access."
                     .to_string()
             }));
         }
@@ -454,11 +454,11 @@ async fn authenticate_via_socket(
             write_half
                 .write_all(format!("{password}\n").as_bytes())
                 .await
-                .map_err(|e| format!("Error enviando contraseña al socket de Polkit: {e}"))?;
+                .map_err(|e| format!("Failed to send password to Polkit socket: {e}"))?;
             write_half
                 .flush()
                 .await
-                .map_err(|e| format!("Error en flush de contraseña hacia socket de Polkit: {e}"))?;
+                .map_err(|e| format!("Failed to flush password to Polkit socket: {e}"))?;
         } else if trimmed.starts_with("PAM_ERROR_MSG") {
             let msg = trimmed.trim_start_matches("PAM_ERROR_MSG").trim();
             if !msg.is_empty() {
@@ -479,13 +479,138 @@ async fn authenticate_via_socket(
                 "Polkit authentication FAILURE via agent-helper.socket"
             );
             return Err(last_error_msg
-                .unwrap_or_else(|| "Contraseña incorrecta. Inténtalo de nuevo.".to_string()));
+                .unwrap_or_else(|| "Incorrect password. Please try again.".to_string()));
         } else {
             crate::log_info!("POLKIT", "Unhandled polkit helper line: '{trimmed}'");
         }
     }
 }
 
+async fn authenticate_via_helper(
+    helper: &str,
+    user_name: &str,
+    cookie: &str,
+    password: &str,
+) -> Result<(), String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let mut child = Command::new(helper)
+        .arg(user_name)
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to start {helper}: {e}"))?;
+
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Failed to open Polkit helper stdin.".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed to open Polkit helper stdout.".to_string())?;
+    let mut stderr = child.stderr.take();
+
+    let conversation = async {
+        // Polkit helper protocol for setuid polkit-agent-helper-1:
+        // 1. send cookie\n
+        // 2. read PAM lines; reply with password\n only on PAM_PROMPT_ECHO_*
+        stdin
+            .write_all(format!("{cookie}\n").as_bytes())
+            .await
+            .map_err(|e| format!("Failed to send cookie to Polkit helper: {e}"))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|e| format!("Failed to flush cookie to Polkit helper: {e}"))?;
+
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let mut last_error_msg: Option<String> = None;
+
+        loop {
+            line.clear();
+            let bytes_read = reader
+                .read_line(&mut line)
+                .await
+                .map_err(|e| format!("Failed to read Polkit helper output: {e}"))?;
+
+            if bytes_read == 0 {
+                break;
+            }
+
+            let trimmed = line.trim();
+            crate::log_info!("POLKIT", "polkit-agent-helper-1 response: '{trimmed}'");
+
+            if trimmed.starts_with("PAM_PROMPT_ECHO_OFF")
+                || trimmed.starts_with("PAM_PROMPT_ECHO_ON")
+            {
+                stdin
+                    .write_all(format!("{password}\n").as_bytes())
+                    .await
+                    .map_err(|e| format!("Failed to send password to Polkit helper: {e}"))?;
+                stdin
+                    .flush()
+                    .await
+                    .map_err(|e| format!("Failed to flush password to Polkit helper: {e}"))?;
+            } else if trimmed.starts_with("PAM_ERROR_MSG") {
+                let msg = trimmed.trim_start_matches("PAM_ERROR_MSG").trim();
+                if !msg.is_empty() {
+                    last_error_msg = Some(msg.to_string());
+                }
+            } else if trimmed.starts_with("PAM_TEXT_INFO") {
+                let info = trimmed.trim_start_matches("PAM_TEXT_INFO").trim();
+                crate::log_info!("POLKIT", "PAM info: {info}");
+            } else if trimmed == "SUCCESS" {
+                crate::log_info!("POLKIT", "Polkit authentication SUCCESS via {helper}");
+                let _ = child.wait().await;
+                return Ok(());
+            } else if trimmed == "FAILURE" {
+                crate::log_warn!("POLKIT", "Polkit authentication FAILURE via {helper}");
+                let _ = child.wait().await;
+                return Err(last_error_msg
+                    .unwrap_or_else(|| "Incorrect password. Please try again.".to_string()));
+            } else {
+                crate::log_info!("POLKIT", "Unhandled polkit helper line: '{trimmed}'");
+            }
+        }
+
+        drop(stdin);
+        let status = child
+            .wait()
+            .await
+            .map_err(|e| format!("Failed waiting for Polkit helper: {e}"))?;
+        let mut stderr_buf = Vec::new();
+        if let Some(ref mut err_pipe) = stderr {
+            let _ = err_pipe.read_to_end(&mut stderr_buf).await;
+        }
+        let stderr_text = String::from_utf8_lossy(&stderr_buf);
+        crate::log_info!(
+            "POLKIT",
+            "polkit-agent-helper-1 EOF: success={}, code={:?}, stderr='{}'",
+            status.success(),
+            status.code(),
+            stderr_text.trim()
+        );
+        if status.success() {
+            Ok(())
+        } else {
+            Err(last_error_msg.unwrap_or_else(|| extract_stderr_message(&stderr_text)))
+        }
+    };
+
+    match tokio::time::timeout(std::time::Duration::from_secs(60), conversation).await {
+        Ok(res) => res,
+        Err(_) => {
+            let _ = child.start_kill();
+            Err("Authentication timed out.".to_string())
+        }
+    }
+}
+
+#[allow(dead_code)]
 async fn run_helper_process(
     path: &str,
     args: &[&str],
@@ -503,7 +628,7 @@ async fn run_helper_process(
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("No se pudo iniciar {path}: {e}"))?;
+        .map_err(|e| format!("Failed to start {path}: {e}"))?;
 
     let stdin_bytes = stdin_data.as_bytes().to_vec();
     let stdin_pipe = child.stdin.take();
@@ -547,7 +672,7 @@ async fn run_helper_process(
                 stdout: stdout_buf,
                 stderr: stderr_buf,
             }),
-            Err(e) => Err(format!("Error en ejecución: {e}")),
+            Err(e) => Err(format!("Execution error: {e}")),
         }
     };
 
@@ -555,7 +680,7 @@ async fn run_helper_process(
         Ok(res) => res,
         Err(_) => {
             let _ = child.start_kill();
-            Err("El proceso sobrepasó el tiempo límite.".to_string())
+            Err("The authentication helper timed out.".to_string())
         }
     }
 }
@@ -570,7 +695,7 @@ pub async fn authenticate_user(
     let password = password.trim_end_matches(&['\r', '\n'][..]);
 
     if password.is_empty() {
-        return Err("La contraseña no puede estar vacía.".to_string());
+        return Err("Password cannot be empty.".to_string());
     }
 
     // 1. Try modern Polkit socket activation first (/run/polkit/agent-helper.socket)
@@ -581,7 +706,7 @@ pub async fn authenticate_user(
             "Authenticating user '{user_name}' via {POLKIT_AGENT_HELPER_SOCKET}..."
         );
         match tokio::time::timeout(
-            std::time::Duration::from_secs(20),
+            std::time::Duration::from_secs(60),
             authenticate_via_socket(user_name, cookie, password),
         )
         .await
@@ -589,7 +714,7 @@ pub async fn authenticate_user(
             Ok(res) => return res,
             Err(_) => {
                 return Err(
-                    "El servicio de autenticación tardó demasiado en responder.".to_string()
+                    "Authentication service timed out.".to_string()
                 );
             }
         }
@@ -618,24 +743,7 @@ pub async fn authenticate_user(
                 user_name
             );
 
-            let stdin_content = format!("{cookie}\n{password}\n");
-            match run_helper_process(helper, &[user_name], &stdin_content, 15).await {
-                Ok(output) => {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    let ok = output.status.success();
-                    crate::log_info!(
-                        "POLKIT",
-                        "polkit-agent-helper-1 result: success={ok}, code={:?}, stderr='{}'",
-                        output.status.code(),
-                        stderr.trim()
-                    );
-                    if ok {
-                        return Ok(());
-                    }
-                    return Err(extract_stderr_message(&stderr));
-                }
-                Err(err) => return Err(format!("Error en autenticación: {err}")),
-            }
+            return authenticate_via_helper(helper, user_name, cookie, password).await;
         }
     }
 
@@ -643,7 +751,7 @@ pub async fn authenticate_user(
         "POLKIT",
         "Neither {POLKIT_AGENT_HELPER_SOCKET} nor a setuid polkit-agent-helper-1 is available."
     );
-    Err("No se puede autenticar: el socket de Polkit no está disponible y el binario helper no tiene permisos setuid.".to_string())
+    Err("Cannot authenticate: neither Polkit socket nor setuid polkit-agent-helper-1 is available.".to_string())
 }
 
 fn extract_stderr_message(stderr: &str) -> String {
@@ -659,10 +767,200 @@ fn extract_stderr_message(stderr: &str) -> String {
         .collect();
 
     if clean.is_empty() {
-        "Contraseña incorrecta. Inténtalo de nuevo.".to_string()
+        "Incorrect password. Please try again.".to_string()
     } else {
         clean.join(" ")
     }
+}
+
+
+#[derive(Debug, Clone)]
+pub enum PolkitHelperEvent {
+    Info(String),
+    Prompt { echo: bool, text: String },
+    Finished(Result<(), String>),
+}
+
+pub fn start_interactive_auth(
+    user_name: String,
+    cookie: String,
+) -> (
+    tokio::sync::mpsc::UnboundedSender<String>,
+    tokio::sync::mpsc::UnboundedReceiver<PolkitHelperEvent>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (pwd_tx, pwd_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (evt_tx, evt_rx) = tokio::sync::mpsc::unbounded_channel();
+    let handle = crate::spawn_tokio(async move {
+        let res = run_interactive_auth(&user_name, &cookie, pwd_rx, &evt_tx).await;
+        let _ = evt_tx.send(PolkitHelperEvent::Finished(res));
+    });
+    (pwd_tx, evt_rx, handle)
+}
+
+async fn run_interactive_auth(
+    user_name: &str,
+    cookie: &str,
+    mut pwd_rx: tokio::sync::mpsc::UnboundedReceiver<String>,
+    evt_tx: &tokio::sync::mpsc::UnboundedSender<PolkitHelperEvent>,
+) -> Result<(), String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let user_name = user_name.trim();
+    let cookie = cookie.trim();
+
+    let helper_paths = [
+        "/usr/lib/polkit-1/polkit-agent-helper-1",
+        "/usr/libexec/polkit-agent-helper-1",
+        "/usr/lib/policykit-1/polkit-agent-helper-1",
+        "/usr/libexec/polkit-agent-helper-1",
+    ];
+
+    let helper = helper_paths
+        .iter()
+        .find(|path| std::path::Path::new(path).exists())
+        .copied();
+
+    if let Some(helper) = helper {
+        let helper_path = std::path::Path::new(helper);
+        if is_setuid(helper_path) {
+            crate::log_info!(
+                "POLKIT",
+                "Starting interactive helper {helper} for user '{user_name}'..."
+            );
+            let mut child = Command::new(helper)
+                .arg(user_name)
+                .kill_on_drop(true)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("Failed to start {helper}: {e}"))?;
+
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| "Failed to open Polkit helper stdin.".to_string())?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| "Failed to open Polkit helper stdout.".to_string())?;
+            let mut stderr = child.stderr.take();
+
+            stdin
+                .write_all(format!("{cookie}\n").as_bytes())
+                .await
+                .map_err(|e| format!("Failed to send cookie to Polkit helper: {e}"))?;
+            stdin
+                .flush()
+                .await
+                .map_err(|e| format!("Failed to flush cookie to Polkit helper: {e}"))?;
+
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            let mut last_error_msg: Option<String> = None;
+
+            loop {
+                line.clear();
+                let bytes_read = reader
+                    .read_line(&mut line)
+                    .await
+                    .map_err(|e| format!("Failed to read Polkit helper output: {e}"))?;
+
+                if bytes_read == 0 {
+                    break;
+                }
+
+                let trimmed = line.trim();
+                crate::log_info!("POLKIT", "polkit-agent-helper-1 response: '{trimmed}'");
+
+                if trimmed.starts_with("PAM_PROMPT_ECHO_OFF")
+                    || trimmed.starts_with("PAM_PROMPT_ECHO_ON")
+                {
+                    let echo = trimmed.starts_with("PAM_PROMPT_ECHO_ON");
+                    let prefix = if echo {
+                        "PAM_PROMPT_ECHO_ON"
+                    } else {
+                        "PAM_PROMPT_ECHO_OFF"
+                    };
+                    let prompt = trimmed.trim_start_matches(prefix).trim().to_string();
+                    let _ = evt_tx.send(PolkitHelperEvent::Prompt {
+                        echo,
+                        text: prompt,
+                    });
+                    let Some(password) = pwd_rx.recv().await else {
+                        return Err("Authentication cancelled.".to_string());
+                    };
+                    let clean_pwd = password.trim_end_matches(&['\r', '\n'][..]);
+                    stdin
+                        .write_all(format!("{clean_pwd}\n").as_bytes())
+                        .await
+                        .map_err(|e| format!("Failed to send password to Polkit helper: {e}"))?;
+                    stdin
+                        .flush()
+                        .await
+                        .map_err(|e| format!("Failed to flush password to Polkit helper: {e}"))?;
+                } else if trimmed.starts_with("PAM_ERROR_MSG") {
+                    let msg = trimmed.trim_start_matches("PAM_ERROR_MSG").trim();
+                    if !msg.is_empty() {
+                        last_error_msg = Some(msg.to_string());
+                        let _ = evt_tx.send(PolkitHelperEvent::Info(msg.to_string()));
+                    }
+                } else if trimmed.starts_with("PAM_TEXT_INFO") {
+                    let info = trimmed.trim_start_matches("PAM_TEXT_INFO").trim();
+                    crate::log_info!("POLKIT", "PAM info: {info}");
+                    if !info.is_empty() {
+                        let _ = evt_tx.send(PolkitHelperEvent::Info(info.to_string()));
+                    }
+                } else if trimmed == "SUCCESS" {
+                    crate::log_info!("POLKIT", "Polkit authentication SUCCESS via {helper}");
+                    let _ = child.wait().await;
+                    return Ok(());
+                } else if trimmed == "FAILURE" {
+                    crate::log_warn!("POLKIT", "Polkit authentication FAILURE via {helper}");
+                    let _ = child.wait().await;
+                    return Err(last_error_msg
+                        .unwrap_or_else(|| "Incorrect password. Please try again.".to_string()));
+                } else {
+                    crate::log_info!("POLKIT", "Unhandled polkit helper line: '{trimmed}'");
+                }
+            }
+
+            drop(stdin);
+            let status = child
+                .wait()
+                .await
+                .map_err(|e| format!("Failed waiting for Polkit helper: {e}"))?;
+            let mut stderr_buf = Vec::new();
+            if let Some(ref mut err_pipe) = stderr {
+                let _ = err_pipe.read_to_end(&mut stderr_buf).await;
+            }
+            let stderr_text = String::from_utf8_lossy(&stderr_buf);
+            if status.success() {
+                return Ok(());
+            }
+            return Err(last_error_msg.unwrap_or_else(|| extract_stderr_message(&stderr_text)));
+        }
+    }
+
+    // Fallback to socket activation if available (requires password on prompt).
+    if std::path::Path::new(POLKIT_AGENT_HELPER_SOCKET).exists() {
+        let _ = evt_tx.send(PolkitHelperEvent::Prompt {
+            echo: false,
+            text: "Password:".to_string(),
+        });
+        let Some(password) = pwd_rx.recv().await else {
+            return Err("Authentication cancelled.".to_string());
+        };
+        return tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            authenticate_via_socket(user_name, cookie, &password),
+        )
+        .await
+        .map_err(|_| "Authentication service timed out.".to_string())?;
+    }
+
+    Err("Cannot authenticate: neither Polkit socket nor setuid polkit-agent-helper-1 is available.".to_string())
 }
 
 #[cfg(test)]
