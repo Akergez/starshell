@@ -63,12 +63,22 @@ fn sync(cx: &mut App) {
     }
 }
 
+fn scaled_font_size(cx: &App) -> f32 {
+    let scale = cx
+        .global::<services::AppState>()
+        .config
+        .get()
+        .ui
+        .clamped_panel_scale();
+    cx.global::<Theme>().font_size * scale
+}
+
 fn popup_width(cx: &App) -> Pixels {
-    units_to_pixels(size::PANEL, cx.global::<Theme>().font_size)
+    units_to_pixels(size::PANEL, scaled_font_size(cx))
 }
 
 fn window_options(cx: &App) -> WindowOptions {
-    let font_size = cx.global::<Theme>().font_size;
+    let font_size = scaled_font_size(cx);
     let gap = Spacing::Medium.pixels(font_size);
     let edge = match Shell::bar_position(cx) {
         BarEdge::Top => Anchor::TOP,
@@ -130,8 +140,10 @@ impl NotificationPopup {
 }
 
 impl Render for NotificationPopup {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
+        let font_size = scaled_font_size(cx);
+        window.set_rem_size(px(font_size));
         let Some(item) = self.item.clone() else {
             return div().into_any_element();
         };
@@ -154,7 +166,7 @@ impl Render for NotificationPopup {
         .border_color(theme.outline_variant())
         .rounded(Radius::XLarge.rems())
         .font_family(theme.font_family())
-        .text_size(theme.font_size())
+        .text_size(px(font_size))
         .text_color(theme.text());
 
         div()

@@ -60,7 +60,7 @@ pub fn render_card(
 ) -> gpui::Div {
     let id = item.id;
     let item_for_open = item.clone();
-    let small = TextSize::Small.pixels(theme.font_size);
+    let small = TextSize::Small.rems();
     let actions: Vec<(String, String)> = item
         .actions
         .iter()

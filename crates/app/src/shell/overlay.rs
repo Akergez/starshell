@@ -80,15 +80,11 @@ impl Overlay {
     }
 
     fn scale(&self, cx: &App) -> f32 {
-        match self.surface {
-            Surface::Applet(_) | Surface::Polkit => cx
-                .global::<services::AppState>()
-                .config
-                .get()
-                .ui
-                .clamped_panel_scale(),
-            Surface::Launcher => 1.0,
-        }
+        cx.global::<services::AppState>()
+            .config
+            .get()
+            .ui
+            .clamped_panel_scale()
     }
 }
 

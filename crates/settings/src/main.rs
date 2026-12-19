@@ -416,7 +416,7 @@ impl SettingsApp {
             )
             .child(
                 Setting::new("Overlay scale")
-                    .detail("Scale popups, quick settings, clipboard, and Polkit dialogs")
+                    .detail("Scale popups, notifications, launcher, quick settings, and dialogs")
                     .control(
                         Segments::new("panel-scale", scale_key)
                             .fill(false)
