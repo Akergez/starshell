@@ -137,13 +137,18 @@ impl Render for NotificationPopup {
         };
         let height = self.height.clone();
         let width = popup_width(cx);
-        let card = super::render_card(&item, &theme, |_, cx| {
-            Shell::open(
-                Surface::Applet(AppletKind::Notifications),
-                Placement::default(),
-                cx,
-            );
-        })
+        let card = super::render_card(
+            &item,
+            &theme,
+            |item, cx| super::open_notification(item, cx),
+            |_, cx| {
+                Shell::open(
+                    Surface::Applet(AppletKind::Notifications),
+                    Placement::default(),
+                    cx,
+                );
+            },
+        )
         .bg(theme.surface_container_low())
         .border_1()
         .border_color(theme.outline_variant())

@@ -1,3 +1,4 @@
+use crate::NotificationTarget;
 use crate::compositor::{Compositor, CompositorBackend, KeyboardLayouts, WorkspaceInfo};
 use arc_swap::ArcSwap;
 use niri_ipc::{Request, Response, socket::Socket};
@@ -136,6 +137,16 @@ impl Compositor for Niri {
         });
     }
 
+    fn focus_notification_target(&self, target: &NotificationTarget) -> bool {
+        catch_unwind(|| {
+            let Ok(mut socket) = Socket::connect() else {
+                return false;
+            };
+            focus_notification_target_with_socket(&mut socket, target)
+        })
+        .unwrap_or(false)
+    }
+
     fn request_layer_focus(&self) {}
 
     fn switch_keyboard_layout(&self) {
@@ -148,6 +159,146 @@ impl Compositor for Niri {
             }));
         });
     }
+}
+
+fn normalize_identifier(value: &str) -> String {
+    value.trim().to_ascii_lowercase()
+}
+
+fn strip_desktop_suffix(value: &str) -> String {
+    let lower = normalize_identifier(value);
+    lower
+        .strip_suffix(".desktop")
+        .unwrap_or(&lower)
+        .to_string()
+}
+
+fn last_segment(value: &str) -> &str {
+    value.rsplit('.').next().unwrap_or(value)
+}
+
+fn icon_as_app_id(app_icon: &str) -> Option<String> {
+    let trimmed = app_icon.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.starts_with("file://")
+        || trimmed.contains('/')
+    {
+        return None;
+    }
+    Some(normalize_identifier(trimmed))
+}
+
+fn score_window_match(window: &niri_ipc::Window, target: &NotificationTarget) -> u8 {
+    if let Some(pid) = target.sender_pid
+        && window.pid == Some(pid as i32)
+    {
+        return 100;
+    }
+
+    let app_id = window
+        .app_id
+        .as_deref()
+        .map(normalize_identifier)
+        .unwrap_or_default();
+    let title = window
+        .title
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let desktop_entry = target
+        .desktop_entry
+        .as_deref()
+        .map(strip_desktop_suffix)
+        .filter(|s| !s.is_empty());
+    let app_name = {
+        let normalized = normalize_identifier(&target.app_name);
+        (!normalized.is_empty()).then_some(normalized)
+    };
+    let app_icon = icon_as_app_id(&target.app_icon);
+
+    if !app_id.is_empty() {
+        if let Some(entry) = desktop_entry.as_deref()
+            && app_id == entry
+        {
+            return 90;
+        }
+        if let Some(name) = app_name.as_deref()
+            && app_id == name
+        {
+            return 80;
+        }
+        if let Some(icon) = app_icon.as_deref()
+            && app_id == icon
+        {
+            return 78;
+        }
+        let app_id_tail = last_segment(&app_id);
+        if let Some(entry) = desktop_entry.as_deref() {
+            let entry_tail = last_segment(entry);
+            if !entry_tail.is_empty() && (app_id_tail == entry_tail || app_id == entry_tail) {
+                return 70;
+            }
+        }
+        if let Some(name) = app_name.as_deref()
+            && name.len() >= 3
+            && (app_id.contains(name) || app_id_tail.contains(name))
+        {
+            return 60;
+        }
+        if let Some(entry) = desktop_entry.as_deref() {
+            let entry_tail = last_segment(entry);
+            if entry_tail.len() >= 3 && app_id.contains(entry_tail) {
+                return 55;
+            }
+        }
+    }
+
+    if !title.is_empty()
+        && let Some(name) = app_name.as_deref()
+        && name.len() >= 3
+        && title.contains(name)
+    {
+        return 40;
+    }
+
+    0
+}
+
+pub(crate) fn find_matching_window_id(
+    windows: &[niri_ipc::Window],
+    target: &NotificationTarget,
+) -> Option<u64> {
+    windows
+        .iter()
+        .filter_map(|window| {
+            let score = score_window_match(window, target);
+            if score == 0 {
+                return None;
+            }
+            let ts = window
+                .focus_timestamp
+                .map(|t| (t.secs, t.nanos))
+                .unwrap_or((0, 0));
+            Some(((score, window.is_urgent, ts), window.id))
+        })
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, id)| id)
+}
+
+fn focus_notification_target_with_socket(socket: &mut Socket, target: &NotificationTarget) -> bool {
+    let Ok(Ok(Response::Windows(windows))) = socket.send(Request::Windows) else {
+        return false;
+    };
+    let Some(window_id) = find_matching_window_id(&windows, target) else {
+        return false;
+    };
+    matches!(
+        socket.send(Request::Action(niri_ipc::Action::FocusWindow {
+            id: window_id,
+        })),
+        Ok(Ok(Response::Handled))
+    )
 }
 
 fn logout_with_socket(mut socket: Socket) -> anyhow::Result<()> {
@@ -353,5 +504,103 @@ mod tests {
                 special_name: None,
             })
         );
+    }
+
+    fn mock_window(
+        id: u64,
+        app_id: Option<&str>,
+        title: Option<&str>,
+        pid: Option<i32>,
+        is_urgent: bool,
+        focus_secs: u64,
+    ) -> niri_ipc::Window {
+        niri_ipc::Window {
+            id,
+            title: title.map(str::to_string),
+            app_id: app_id.map(str::to_string),
+            pid,
+            workspace_id: Some(id),
+            is_focused: false,
+            is_floating: false,
+            is_urgent,
+            layout: niri_ipc::WindowLayout {
+                pos_in_scrolling_layout: None,
+                tile_size: (0.0, 0.0),
+                window_size: (0, 0),
+                tile_pos_in_workspace_view: None,
+                window_offset_in_tile: (0.0, 0.0),
+            },
+            focus_timestamp: (focus_secs > 0).then_some(niri_ipc::Timestamp {
+                secs: focus_secs,
+                nanos: 0,
+            }),
+        }
+    }
+
+    #[test]
+    fn find_matching_window_prefers_pid_then_desktop_entry_then_app_name() {
+        let windows = vec![
+            mock_window(1, Some("kitty"), Some("Telegram chat log"), Some(100), false, 5),
+            mock_window(2, Some("org.telegram.desktop"), Some("Telegram"), Some(200), false, 2),
+            mock_window(3, Some("firefox"), Some("Docs"), Some(300), false, 10),
+        ];
+
+        // Exact PID beats everything.
+        let by_pid = NotificationTarget {
+            sender_pid: Some(300),
+            desktop_entry: Some("org.telegram.desktop".to_string()),
+            app_name: "Telegram".to_string(),
+            app_icon: String::new(),
+        };
+        assert_eq!(find_matching_window_id(&windows, &by_pid), Some(3));
+
+        // desktop-entry matches app_id (including with .desktop suffix).
+        let by_entry = NotificationTarget {
+            sender_pid: Some(999),
+            desktop_entry: Some("org.telegram.desktop.desktop".to_string()),
+            app_name: "notify".to_string(),
+            app_icon: String::new(),
+        };
+        assert_eq!(find_matching_window_id(&windows, &by_entry), Some(2));
+
+        // app_name matches app_id substring over title substring.
+        let by_name = NotificationTarget {
+            sender_pid: None,
+            desktop_entry: None,
+            app_name: "Telegram".to_string(),
+            app_icon: String::new(),
+        };
+        assert_eq!(find_matching_window_id(&windows, &by_name), Some(2));
+
+        // Unmatched notification returns None.
+        let unknown = NotificationTarget {
+            sender_pid: None,
+            desktop_entry: None,
+            app_name: "UnknownApp".to_string(),
+            app_icon: String::new(),
+        };
+        assert_eq!(find_matching_window_id(&windows, &unknown), None);
+    }
+
+    #[test]
+    fn find_matching_window_breaks_ties_by_urgency_then_recent_focus() {
+        let windows = vec![
+            mock_window(10, Some("firefox"), Some("Tab A"), Some(100), false, 20),
+            mock_window(11, Some("firefox"), Some("Tab B"), Some(100), false, 50),
+            mock_window(12, Some("firefox"), Some("Tab C"), Some(100), true, 1),
+        ];
+        let target = NotificationTarget {
+            sender_pid: Some(100),
+            desktop_entry: None,
+            app_name: "Firefox".to_string(),
+            app_icon: String::new(),
+        };
+        assert_eq!(find_matching_window_id(&windows, &target), Some(12));
+
+        let no_urgent = vec![
+            mock_window(10, Some("firefox"), Some("Tab A"), Some(100), false, 20),
+            mock_window(11, Some("firefox"), Some("Tab B"), Some(100), false, 50),
+        ];
+        assert_eq!(find_matching_window_id(&no_urgent, &target), Some(11));
     }
 }

@@ -1,10 +1,54 @@
+use std::collections::HashMap;
 use std::time::Duration;
 use zbus::interface;
+use zbus::zvariant::Value;
 
 use super::store::NotificationStore;
 
 pub struct NotificationServer {
     pub(crate) store: NotificationStore,
+}
+
+fn extract_desktop_entry(hints: &HashMap<String, Value<'_>>) -> Option<String> {
+    let value = hints.get("desktop-entry")?;
+    let text = match value {
+        Value::Str(s) => s.as_str(),
+        _ => return None,
+    };
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn extract_sender_pid(hints: &HashMap<String, Value<'_>>) -> Option<u32> {
+    let value = hints.get("sender-pid")?;
+    match value {
+        Value::U32(pid) if *pid > 0 => Some(*pid),
+        Value::I32(pid) if *pid > 0 => Some(*pid as u32),
+        Value::U64(pid) if *pid > 0 && *pid <= u32::MAX as u64 => Some(*pid as u32),
+        Value::I64(pid) if *pid > 0 && *pid <= u32::MAX as i64 => Some(*pid as u32),
+        _ => None,
+    }
+}
+
+async fn resolve_sender_pid(
+    connection: Option<&zbus::Connection>,
+    sender: Option<&zbus::names::OwnedUniqueName>,
+) -> Option<u32> {
+    let (connection, sender) = (connection?, sender?);
+    let reply = tokio::time::timeout(
+        Duration::from_millis(100),
+        connection.call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetConnectionUnixProcessID",
+            &(sender.as_str(),),
+        ),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    reply.body().deserialize::<u32>().ok().filter(|pid| *pid > 0)
 }
 
 #[interface(name = "org.freedesktop.Notifications")]
@@ -18,15 +62,23 @@ impl NotificationServer {
         summary: String,
         body: String,
         actions: Vec<String>,
-        _hints: std::collections::HashMap<String, zbus::zvariant::Value<'_>>,
+        hints: HashMap<String, Value<'_>>,
         expire_timeout: i32,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> u32 {
-        self.store.add_notification_with_actions(
+        let sender = header.sender().map(|sender| sender.to_owned().into());
+        let desktop_entry = extract_desktop_entry(&hints);
+        let sender_pid = match extract_sender_pid(&hints) {
+            Some(pid) => Some(pid),
+            None => resolve_sender_pid(self.store.connection.get(), sender.as_ref()).await,
+        };
+        self.store.add_notification_with_metadata(
             (app_name, app_icon, summary, body),
             expire_timeout,
             actions,
-            header.sender().map(|sender| sender.to_owned().into()),
+            sender,
+            desktop_entry,
+            sender_pid,
         )
     }
 
