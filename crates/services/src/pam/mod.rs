@@ -3,9 +3,10 @@ use pam_sys::{
     PamConversation, PamFlag, PamHandle, PamMessage, PamMessageStyle, PamResponse, PamReturnCode,
     acct_mgmt, authenticate, end, start,
 };
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::os::raw::{c_int, c_void};
 use std::ptr;
+use tokio::sync::mpsc::UnboundedSender;
 
 struct PamAuthData<'a> {
     username: &'a str,
@@ -118,9 +119,116 @@ unsafe fn free_pam_responses(res_mem: *mut PamResponse, count: usize) {
     unsafe { libc::free(res_mem as *mut c_void) };
 }
 
+/// PAM conversation used by the fingerprint stack. pam_fprintd only sends
+/// messages ("Place your finger…", "Verification timed out", …) and does the
+/// verification over D-Bus itself. It ignores the response text, so an empty
+/// response is exactly what a lock screen with no text field should send.
+/// This mirrors quickshell's PamSubprocess, which is the reference
+/// implementation for a separate fingerprint PAM process.
+struct FingerprintAuthData {
+    messages: UnboundedSender<String>,
+}
+
+extern "C" fn fingerprint_pam_conversation_cb(
+    num_msg: c_int,
+    msg: *mut *mut PamMessage,
+    resp: *mut *mut PamResponse,
+    appdata_ptr: *mut c_void,
+) -> c_int {
+    if num_msg <= 0 || msg.is_null() || resp.is_null() || appdata_ptr.is_null() {
+        return PamReturnCode::CONV_ERR as c_int;
+    }
+
+    let data = unsafe { &*(appdata_ptr as *const FingerprintAuthData) };
+    let count = num_msg as usize;
+    let responses =
+        unsafe { libc::calloc(count, std::mem::size_of::<PamResponse>()) } as *mut PamResponse;
+    if responses.is_null() {
+        return PamReturnCode::CONV_ERR as c_int;
+    }
+
+    let msg_ptrs = msg as *const *const PamMessage;
+    for i in 0..count {
+        let msg_ptr = unsafe { *msg_ptrs.add(i) };
+        if msg_ptr.is_null() {
+            unsafe { free_pam_responses(responses, i) };
+            return PamReturnCode::CONV_ERR as c_int;
+        }
+
+        let style = PamMessageStyle::from(unsafe { (*msg_ptr).msg_style });
+        let text = unsafe {
+            if (*msg_ptr).msg.is_null() {
+                String::new()
+            } else {
+                CStr::from_ptr((*msg_ptr).msg)
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        };
+        if !text.is_empty() {
+            let _ = data.messages.send(text);
+        }
+
+        match style {
+            PamMessageStyle::PROMPT_ECHO_OFF | PamMessageStyle::PROMPT_ECHO_ON => {
+                let empty = CString::new("").expect("empty response");
+                let dup = unsafe { libc::strdup(empty.as_ptr()) };
+                if dup.is_null() {
+                    unsafe { free_pam_responses(responses, i) };
+                    return PamReturnCode::CONV_ERR as c_int;
+                }
+                unsafe { (*responses.add(i)).resp = dup };
+            }
+            PamMessageStyle::ERROR_MSG | PamMessageStyle::TEXT_INFO => {
+                unsafe { (*responses.add(i)).resp = ptr::null_mut() };
+            }
+        }
+    }
+
+    unsafe { *resp = responses };
+    PamReturnCode::SUCCESS as c_int
+}
+
 pub struct PamService;
 
 impl PamService {
+    /// Authenticate with the fingerprint reader in a dedicated PAM process.
+    /// pam_fprintd cannot share a stack with pam_unix — the PAM stack is
+    /// serialised, so a biometric method always needs its own conversation.
+    /// `fingerprint-auth` is the authselect-managed fingerprint-only stack
+    /// (the same one `kde-fingerprint` uses).
+    pub fn authenticate_fingerprint(
+        username: &str,
+        messages: UnboundedSender<String>,
+    ) -> Result<bool> {
+        const SERVICE: &str = "fingerprint-auth";
+        let data = FingerprintAuthData { messages };
+        let conv = PamConversation {
+            conv: Some(fingerprint_pam_conversation_cb),
+            data_ptr: &data as *const FingerprintAuthData as *mut c_void,
+        };
+
+        let mut handle: *mut PamHandle = ptr::null_mut();
+        let start_res = start(SERVICE, Some(username), &conv, &mut handle);
+        anyhow::ensure!(
+            start_res == PamReturnCode::SUCCESS && !handle.is_null(),
+            "Failed to start PAM service '{SERVICE}': {:?}",
+            start_res
+        );
+
+        let mut guard = PamHandleGuard {
+            handle,
+            status: PamReturnCode::SUCCESS,
+        };
+        let auth_res = authenticate(unsafe { &mut *guard.handle }, PamFlag::NONE);
+        guard.status = auth_res;
+        eprintln!(
+            "[PAM] fingerprint authenticate for '{SERVICE}' returned: {:?}",
+            auth_res
+        );
+        Ok(auth_res == PamReturnCode::SUCCESS)
+    }
+
     pub fn authenticate_current_user(password: &str) -> Result<bool> {
         let username = std::env::var("USER").context("USER environment variable not found")?;
         Self::authenticate(&username, password)

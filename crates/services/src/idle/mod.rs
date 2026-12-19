@@ -384,6 +384,41 @@ fn lock_generation() -> &'static watch::Sender<u64> {
     LOCK_GENERATION.get_or_init(|| watch::channel(0).0)
 }
 
+static RESUME_SUBSCRIBERS: OnceLock<broadcast::Sender<()>> = OnceLock::new();
+
+/// Notifies subscribers when logind reports that the machine came back from
+/// suspend. fprintd cancels an in-flight capture when the sensor disappears at
+/// sleep, so the lock screen has to start a fresh fingerprint PAM process on
+/// resume — the old one has already failed by then.
+pub fn subscribe_resume() -> broadcast::Receiver<()> {
+    let tx = RESUME_SUBSCRIBERS.get_or_init(|| {
+        let (tx, _) = broadcast::channel(4);
+        let signal_tx = tx.clone();
+        crate::spawn_tokio(async move {
+            let Some(conn) = crate::dbus_util::get_shared_system_conn().await else {
+                return;
+            };
+            let Some(manager) = logind_manager(&conn).await else {
+                return;
+            };
+            let Ok(mut stream) = manager.receive_signal("PrepareForSleep").await else {
+                return;
+            };
+            use futures::StreamExt;
+            while let Some(message) = stream.next().await {
+                let Ok(going_to_sleep) = message.body().deserialize::<bool>() else {
+                    continue;
+                };
+                if !going_to_sleep {
+                    let _ = signal_tx.send(());
+                }
+            }
+        });
+        tx
+    });
+    tx.subscribe()
+}
+
 /// Called by the lock screen once its surfaces are up, so a pending suspend can proceed.
 pub fn report_session_locked() {
     lock_generation().send_modify(|generation| *generation += 1);
