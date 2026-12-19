@@ -1,15 +1,15 @@
 use gpui::{
-    AnyView, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    AnyView, App, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
 use services::BarEdge;
 use ui::components::fade_in;
 use ui::theme::Theme;
-use ui::tokens::{CONTROL_CENTER_SCALE, Spacing, size, units_to_pixels};
+use ui::tokens::{Spacing, size, units_to_pixels};
 
 use super::{Shell, Surface};
-use crate::applets::{self, AppletKind};
+use crate::applets;
 
 pub struct Content {
     pub view: AnyView,
@@ -86,10 +86,15 @@ impl Overlay {
         units_to_pixels(units, font_size)
     }
 
-    fn scale(&self) -> f32 {
+    fn scale(&self, cx: &App) -> f32 {
         match self.surface {
-            Surface::Applet(AppletKind::ControlCenter) => CONTROL_CENTER_SCALE,
-            _ => 1.0,
+            Surface::Applet(_) | Surface::Polkit => cx
+                .global::<services::AppState>()
+                .config
+                .get()
+                .ui
+                .clamped_panel_scale(),
+            Surface::Launcher => 1.0,
         }
     }
 }
@@ -110,7 +115,7 @@ pub fn horizontal_offset(
 impl Render for Overlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
-        let font_size = theme.font_size * self.scale();
+        let font_size = theme.font_size * self.scale(cx);
         window.set_rem_size(px(font_size));
         let viewport = window.viewport_size();
         let bar = cx.global::<services::AppState>().config.get().bar.clone();

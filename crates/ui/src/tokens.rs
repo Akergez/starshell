@@ -5,7 +5,6 @@ use gpui::{Pixels, Rems, px, rems};
 pub const REFERENCE_FONT_SIZE: f32 = 13.0;
 pub const DEFAULT_FONT_SIZE: f32 = 15.0;
 pub const MINIMUM_TEXT_SIZE: f32 = 12.0;
-pub const CONTROL_CENTER_SCALE: f32 = 0.8;
 
 pub fn units(value: f32) -> Rems {
     rems(value / REFERENCE_FONT_SIZE)
