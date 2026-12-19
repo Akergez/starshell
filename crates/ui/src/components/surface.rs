@@ -50,7 +50,7 @@ pub fn caption(theme: &Theme, text: impl Into<SharedString>) -> Div {
     div()
         .min_w_0()
         .truncate()
-        .text_size(TextSize::Small.pixels(theme.font_size))
+        .text_size(TextSize::Small.rems())
         .text_color(theme.text_muted())
         .child(text.into())
 }

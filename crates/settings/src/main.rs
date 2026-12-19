@@ -307,6 +307,16 @@ impl SettingsApp {
         let dynamic_colors = cfg.ui.dynamic_colors;
         let reduce_motion = cfg.ui.reduce_motion;
         let clock_24 = cfg.ui.clock_24_hour;
+        let panel_scale = cfg.ui.clamped_panel_scale();
+        let scale_key = if panel_scale <= 0.85 {
+            "0.8"
+        } else if panel_scale <= 0.95 {
+            "0.9"
+        } else if panel_scale <= 1.05 {
+            "1.0"
+        } else {
+            "1.1"
+        };
 
         let mut swatches = Swatches::new("accent-swatches", Some(self.accent_key.clone()));
         for (key, name, rgb) in ACCENT_PRESETS {
@@ -394,9 +404,35 @@ impl SettingsApp {
                     .control(
                         Toggle::new("reduce-motion", "", reduce_motion)
                             .immediate(true)
-                            .on_change(move |on, _, cx| {
+                            .on_change({
+                                let this = this.clone();
+                                move |on, _, cx| {
+                                    this.update(cx, |app, cx| {
+                                        app.update_config(cx, |cfg| cfg.ui.reduce_motion = on);
+                                    });
+                                }
+                            }),
+                    ),
+            )
+            .child(
+                Setting::new("Overlay scale")
+                    .detail("Scale popups, notifications, launcher, quick settings, and dialogs")
+                    .control(
+                        Segments::new("panel-scale", scale_key)
+                            .fill(false)
+                            .segment("0.8", "80%")
+                            .segment("0.9", "90%")
+                            .segment("1.0", "100%")
+                            .segment("1.1", "110%")
+                            .on_change(move |key, _, cx| {
+                                let scale = match key.as_ref() {
+                                    "0.8" => 0.8,
+                                    "0.9" => 0.9,
+                                    "1.1" => 1.1,
+                                    _ => 1.0,
+                                };
                                 this.update(cx, |app, cx| {
-                                    app.update_config(cx, |cfg| cfg.ui.reduce_motion = on);
+                                    app.update_config(cx, |cfg| cfg.ui.panel_scale = scale);
                                 });
                             }),
                     ),
