@@ -140,7 +140,7 @@ impl PolkitAgent {
         self.error = None;
         self.authentication = Some(services::spawn_tokio(async move {
             let result = tokio::time::timeout(
-                std::time::Duration::from_secs(30),
+                std::time::Duration::from_secs(65),
                 services::authenticate_user(&user, &cookie, &password),
             )
             .await
