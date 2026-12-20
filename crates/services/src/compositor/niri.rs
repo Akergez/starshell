@@ -1,5 +1,5 @@
 use crate::NotificationTarget;
-use crate::compositor::{Compositor, CompositorBackend, KeyboardLayouts, WorkspaceInfo};
+use crate::compositor::{Compositor, CompositorBackend, KeyboardLayouts, OutputInfo, WorkspaceInfo};
 use arc_swap::ArcSwap;
 use niri_ipc::{Request, Response, socket::Socket};
 use std::collections::HashMap;
@@ -83,6 +83,39 @@ impl Compositor for Niri {
             60.0
         });
         res.unwrap_or(60.0)
+    }
+
+    fn get_outputs(&self) -> Vec<OutputInfo> {
+        let res = catch_unwind(|| {
+            let Ok(mut socket) = Socket::connect() else {
+                return vec![];
+            };
+            let Ok(Ok(Response::Outputs(outputs))) = socket.send(Request::Outputs) else {
+                return vec![];
+            };
+            let mut list: Vec<OutputInfo> = outputs
+                .into_iter()
+                .map(|(name, output)| {
+                    let resolution = output
+                        .current_mode
+                        .and_then(|idx| output.modes.get(idx))
+                        .map(|mode| format!("{}×{}", mode.width, mode.height));
+                    OutputInfo {
+                        name,
+                        make: output.make.trim().to_string(),
+                        model: output.model.trim().to_string(),
+                        resolution,
+                    }
+                })
+                .collect();
+            list.sort_by(|a, b| {
+                let a_internal = a.name.starts_with("eDP-") || a.name.starts_with("LVDS-");
+                let b_internal = b.name.starts_with("eDP-") || b.name.starts_with("LVDS-");
+                b_internal.cmp(&a_internal).then_with(|| a.name.cmp(&b.name))
+            });
+            list
+        });
+        res.unwrap_or_default()
     }
 
     fn get_workspace(&self) -> Option<WorkspaceInfo> {

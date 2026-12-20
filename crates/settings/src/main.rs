@@ -14,7 +14,7 @@ use gpui_kit::{
     SharedString, Subscription, Task, Window, WindowBounds, WindowOptions, div, img, px, size,
 };
 use services::{
-    AppConfig, BarEdge, BarMode, CompositorService, ConfigService, IpcCommand,
+    AppConfig, BarEdge, BarMode, CompositorService, ConfigService, IpcCommand, OutputInfo,
     wallpaper::WallpaperService,
 };
 
@@ -69,6 +69,7 @@ impl SettingsRoute {
 struct SettingsApp {
     config: ConfigService,
     wallpaper_service: WallpaperService,
+    outputs: Vec<OutputInfo>,
     wallpapers: Vec<PathBuf>,
     current_wallpaper: Option<PathBuf>,
     wallpapers_loading: bool,
@@ -81,6 +82,7 @@ struct SettingsApp {
     players_field: Entity<TextFieldState>,
     _subscriptions: Vec<Subscription>,
     _wallpaper_load: Task<()>,
+    _outputs_poll: Task<()>,
 }
 
 impl SettingsApp {
@@ -162,9 +164,14 @@ impl SettingsApp {
             }),
         );
 
+        let compositor = {
+            let _guard = services::tokio_handle().enter();
+            CompositorService::new()
+        };
+        let outputs = compositor.get_outputs();
         let wallpaper_service = {
             let _guard = services::tokio_handle().enter();
-            WallpaperService::new(CompositorService::new())
+            WallpaperService::new(compositor.clone())
         };
         let current_wallpaper = wallpaper_service.get_current();
         let wallpaper_load = cx.spawn(async move |this, cx| {
@@ -177,10 +184,33 @@ impl SettingsApp {
                 cx.notify();
             });
         });
+        let outputs_poll = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
+                let poller = compositor.clone();
+                let Ok(list) = services::spawn_blocking(move || poller.get_outputs()).await else {
+                    continue;
+                };
+                let alive = this
+                    .update(cx, |app: &mut SettingsApp, cx| {
+                        if app.outputs != list {
+                            app.outputs = list;
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        });
 
         Self {
             config,
             wallpaper_service,
+            outputs,
             wallpapers: Vec::new(),
             current_wallpaper,
             wallpapers_loading: true,
@@ -193,6 +223,7 @@ impl SettingsApp {
             players_field,
             _subscriptions: subscriptions,
             _wallpaper_load: wallpaper_load,
+            _outputs_poll: outputs_poll,
         }
     }
 
@@ -423,7 +454,7 @@ impl SettingsApp {
             "40"
         };
 
-        let content = v_flex()
+        let mut content = v_flex()
             .gap_4()
             .p_4()
             .child(SectionHeader::new("Placement"))
@@ -509,13 +540,104 @@ impl SettingsApp {
                     .control(
                         Toggle::new("bar-autohide", "", cfg.bar.autohide)
                             .immediate(true)
-                            .on_change(move |on, _, cx| {
-                                this.update(cx, |app, cx| {
-                                    app.update_config(cx, |cfg| cfg.bar.autohide = on);
-                                });
+                            .on_change({
+                                let this = this.clone();
+                                move |on, _, cx| {
+                                    this.update(cx, |app, cx| {
+                                        app.update_config(cx, |cfg| cfg.bar.autohide = on);
+                                    });
+                                }
                             }),
                     ),
+            )
+            .child(SectionHeader::new("Monitors"))
+            .child(
+                Setting::new("Show bar on")
+                    .detail("Display the panel on every connected screen or only selected monitors")
+                    .control(
+                        Segments::new(
+                            "bar-outputs-mode",
+                            if cfg.bar.has_output_filter() {
+                                "selected"
+                            } else {
+                                "all"
+                            },
+                        )
+                        .fill(false)
+                        .segment("all", "All")
+                        .segment("selected", "Selected")
+                        .on_change({
+                            let this = this.clone();
+                            move |key, _, cx| {
+                                let selected_mode = key.as_ref() == "selected";
+                                this.update(cx, |app, cx| {
+                                    let connected: Vec<String> =
+                                        app.outputs.iter().map(|out| out.name.clone()).collect();
+                                    app.update_config(cx, |cfg| {
+                                        if selected_mode {
+                                            if !cfg.bar.has_output_filter() && !connected.is_empty()
+                                            {
+                                                cfg.bar.outputs = connected;
+                                            }
+                                        } else {
+                                            cfg.bar.outputs.clear();
+                                        }
+                                    });
+                                });
+                            }
+                        }),
+                    ),
             );
+
+        if cfg.bar.has_output_filter() {
+            let mut rows: Vec<(String, String)> = self
+                .outputs
+                .iter()
+                .map(|out| (out.name.clone(), out.description()))
+                .collect();
+            for raw in &cfg.bar.outputs {
+                let name = raw.trim();
+                if !name.is_empty() && !rows.iter().any(|(existing, _)| existing == name) {
+                    rows.push((name.to_string(), "Disconnected".to_string()));
+                }
+            }
+            for (name, detail) in rows {
+                let enabled = cfg.bar.outputs.iter().any(|item| item.trim() == name);
+                let toggle_id = SharedString::from(format!("bar-output-{name}"));
+                let output_name = name.clone();
+                content = content.child(
+                    Setting::new(name)
+                        .detail(detail)
+                        .control(
+                            Toggle::new(toggle_id, "", enabled)
+                                .immediate(true)
+                                .on_change({
+                                    let this = this.clone();
+                                    move |on, _, cx| {
+                                        let target = output_name.clone();
+                                        this.update(cx, |app, cx| {
+                                            app.update_config(cx, |cfg| {
+                                                let mut next: Vec<String> = cfg
+                                                    .bar
+                                                    .outputs
+                                                    .iter()
+                                                    .map(|item| item.trim().to_string())
+                                                    .filter(|item| !item.is_empty() && item != &target)
+                                                    .collect();
+                                                if on {
+                                                    next.push(target);
+                                                    cfg.bar.outputs = next;
+                                                } else if !next.is_empty() {
+                                                    cfg.bar.outputs = next;
+                                                }
+                                            });
+                                        });
+                                    }
+                                }),
+                        ),
+                );
+            }
+        }
 
         Screen::new("bar", "Bar")
             .subtitle("Panel geometry, edge anchor, and visibility")
