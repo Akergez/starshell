@@ -121,7 +121,11 @@ impl WallpaperService {
         let _ = std::fs::create_dir_all(&cache_dir);
         let cached_path = cache_dir.join(format!("{:x}.jpg", hash));
 
-        if cached_path.exists() {
+        if cached_path
+            .metadata()
+            .map(|m| m.is_file() && m.len() > 0)
+            .unwrap_or(false)
+        {
             return Some(cached_path);
         }
 
@@ -135,11 +139,17 @@ impl WallpaperService {
         let target_w = 960.min(orig_w).max(1);
         let target_h = ((target_w as f32 * (orig_h as f32 / orig_w as f32)) as u32).max(1);
 
+        // JPEG does not support an alpha channel, so convert to RGB8 before saving.
         let downscaled = img
             .resize_exact(target_w, target_h, image::imageops::FilterType::Triangle)
-            .to_rgba8();
+            .to_rgb8();
         let blurred = image::imageops::blur(&downscaled, 4.5);
-        blurred.save(&cached_path).ok()?;
+
+        let tmp_path = cache_dir.join(format!("{:x}.{}.tmp.jpg", hash, std::process::id()));
+        if blurred.save(&tmp_path).is_err() || std::fs::rename(&tmp_path, &cached_path).is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+            return None;
+        }
 
         Some(cached_path)
     }
@@ -403,5 +413,29 @@ mod tests {
             WallpaperService::palette_color([[0, 0, 0, 0]].into_iter()),
             None
         );
+    }
+
+    #[test]
+    fn create_or_get_blur_writes_valid_jpeg_and_replaces_empty_cache() {
+        let src = std::env::temp_dir().join(format!(
+            "starshell_blur_test_{}.png",
+            std::process::id()
+        ));
+        let rgba = image::RgbaImage::from_pixel(32, 24, image::Rgba([40, 80, 160, 200]));
+        rgba.save(&src).expect("save test rgba png");
+
+        let first = WallpaperService::create_or_get_blur(&src).expect("blur creation succeeded");
+        assert!(first.metadata().expect("stat blur").len() > 0);
+        assert!(image::open(&first).is_ok());
+
+        // Simulate a stale 0-byte cache file left by the old RGBA-to-JPEG failure.
+        std::fs::write(&first, []).expect("truncate cache");
+        let second = WallpaperService::create_or_get_blur(&src).expect("blur regenerated");
+        assert_eq!(first, second);
+        assert!(second.metadata().expect("stat regenerated blur").len() > 0);
+        assert!(image::open(&second).is_ok());
+
+        let _ = std::fs::remove_file(&src);
+        let _ = std::fs::remove_file(&second);
     }
 }
