@@ -39,13 +39,13 @@ pub use app_state::AppState;
 pub use clipboard::{ClipboardItem, ClipboardService, Snippet};
 pub use compositor::{CompositorService, KeyboardLayouts, WorkspaceInfo};
 pub use config::{
-    AppConfig, BarConfig, BarEdge, BarLayout, BarMode, BarModule, ConfigService, Defaults, LockScreenConfig,
-    LockscreenConfig, MprisConfig, UIConfig, UiConfig,
+    AppConfig, BarConfig, BarEdge, BarLayout, BarMode, BarModule, ConfigService, Defaults,
+    LockScreenConfig, LockscreenConfig, MprisConfig, UIConfig, UiConfig,
 };
 #[cfg(feature = "gpui-shell")]
 pub use display_targets::{
-    DisplayCandidate, DisplayFailures, DisplayKey, DisplayTarget, display_target, display_targets,
-    primary_display_target,
+    DisplayCandidate, DisplayFailures, DisplayKey, DisplayTarget, display_target,
+    display_target_for_output, display_targets, output_display_key, primary_display_target,
 };
 pub use emoji::{EmojiItem, EmojiService};
 pub use idle::{CompositorIdle, IdleEvent, IdleService, IdleStatus, report_session_locked};

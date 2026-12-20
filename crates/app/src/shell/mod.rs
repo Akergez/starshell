@@ -147,15 +147,45 @@ impl Shell {
         if Self::current(cx) == Some(Surface::Polkit) && surface != Surface::Polkit {
             return;
         }
-        let Some(target) = services::display_target(cx, placement.display) else {
+        let compositor = cx.global::<AppState>().compositor.clone();
+        let focused_output = compositor.focused_output();
+        let focused_target = placement
+            .display
+            .is_none()
+            .then(|| {
+                focused_output
+                    .as_deref()
+                    .and_then(|name| services::display_target_for_output(cx, name))
+            })
+            .flatten();
+        let Some(target) = focused_target
+            .clone()
+            .or_else(|| services::display_target(cx, placement.display))
+        else {
             services::log_error!("Shell", "No display available for overlay");
             return;
         };
-        let display = Some(target.selected().id());
-        let existing = cx
-            .global::<Shell>()
-            .overlay
-            .filter(|_| cx.global::<Shell>().overlay_display == display);
+        if placement.display.is_some() {
+            let matches_focused = focused_output
+                .as_deref()
+                .is_some_and(|name| services::output_display_key(name) == *target.key());
+            if !matches_focused
+                && let Some(output) = compositor
+                    .outputs()
+                    .into_iter()
+                    .find(|name| services::output_display_key(name) == *target.key())
+            {
+                compositor.focus_output(&output);
+            }
+        }
+        let resolved_display = if placement.display.is_some() || focused_target.is_some() {
+            Some(target.selected().id())
+        } else {
+            None
+        };
+        let existing = cx.global::<Shell>().overlay.filter(|_| {
+            resolved_display.is_some() && cx.global::<Shell>().overlay_display == resolved_display
+        });
         if let Some(handle) = existing
             && handle
                 .update(cx, |overlay, window, cx| {
@@ -169,13 +199,14 @@ impl Shell {
             return;
         }
         Self::close_now(cx);
+        let size_key = Some(target.selected().id());
         let size = cx
             .global::<Shell>()
             .overlay_sizes
             .iter()
-            .find(|(known, _)| *known == display)
+            .find(|(known, _)| *known == size_key)
             .map(|(_, size)| *size)
-            .unwrap_or_else(|| initial_overlay_size(display, cx));
+            .unwrap_or_else(|| initial_overlay_size(size_key, cx));
         let now = Instant::now();
         let mut attempted = Vec::new();
         while let Some(candidate) =
@@ -186,26 +217,34 @@ impl Shell {
             if attempted.contains(&candidate.id()) {
                 break;
             }
+            let explicit_display = placement.display.is_some() || !attempted.is_empty();
             attempted.push(candidate.id());
             let display = Some(candidate.id());
             let presented = Arc::new(AtomicBool::new(false));
             let frame_seen = presented.clone();
             let frame_key = target.key().clone();
-            let opened = cx.open_window(overlay_options(display, size), |window, cx| {
-                window.on_next_frame(move |_, cx| {
-                    frame_seen.store(true, Ordering::Relaxed);
-                    cx.global_mut::<Shell>()
-                        .display_failures
-                        .record_presented(&frame_key);
-                });
-                window.set_rem_size(cx.global::<Theme>().font_size());
-                cx.new(|cx| Overlay::new(surface, placement.x, window, cx))
-            });
+            let opened = cx.open_window(
+                overlay_options(explicit_display.then_some(candidate.id()), size),
+                |window, cx| {
+                    window.on_next_frame(move |_, cx| {
+                        frame_seen.store(true, Ordering::Relaxed);
+                        cx.global_mut::<Shell>()
+                            .display_failures
+                            .record_presented(&frame_key);
+                    });
+                    window.set_rem_size(cx.global::<Theme>().font_size());
+                    cx.new(|cx| Overlay::new(surface, placement.x, window, cx))
+                },
+            );
             match opened {
                 Ok(handle) => {
                     let shell = cx.global_mut::<Shell>();
                     shell.overlay = Some(handle);
-                    shell.overlay_display = display;
+                    shell.overlay_display = if explicit_display || focused_target.is_some() {
+                        display
+                    } else {
+                        None
+                    };
                     shell.overlay_opened = Some(now);
                     shell.overlay_presented = Some(presented);
                     shell.surface = Some(surface);
@@ -232,18 +271,19 @@ impl Shell {
         shell.overlay_presented = None;
         let display = shell.overlay_display.take();
         if let Some(handle) = shell.overlay.take() {
-            let size = handle
-                .update(cx, |_, window, _| {
+            let measured = handle
+                .update(cx, |_, window, cx| {
+                    let actual_display = window.display(cx).map(|display| display.id()).or(display);
                     let size = window.viewport_size();
                     window.remove_window();
-                    size
+                    (actual_display, size)
                 })
                 .ok()
-                .filter(|size| size.width > px(0.0) && size.height > px(0.0));
-            if let Some(size) = size {
+                .filter(|(_, size)| size.width > px(0.0) && size.height > px(0.0));
+            if let Some((Some(actual_display), size)) = measured {
                 let sizes = &mut cx.global_mut::<Shell>().overlay_sizes;
-                sizes.retain(|(known, _)| *known != display);
-                sizes.push((display, size));
+                sizes.retain(|(known, _)| *known != Some(actual_display));
+                sizes.push((Some(actual_display), size));
             }
         }
         Self::sync_bar_visibility(cx);

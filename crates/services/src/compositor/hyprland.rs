@@ -130,6 +130,8 @@ struct HyprWorkspaceData {
 #[derive(serde::Deserialize)]
 struct MonitorData {
     #[serde(default)]
+    name: String,
+    #[serde(default)]
     focused: bool,
     #[serde(rename = "refreshRate", default)]
     refresh_rate: f64,
@@ -344,6 +346,46 @@ impl Compositor for Hyprland {
         res.unwrap_or_default()
     }
 
+    fn focused_output(&self) -> Option<String> {
+        let res = catch_unwind(|| {
+            let monitors = query_hypr_monitors()?;
+            monitors
+                .into_iter()
+                .find(|m| m.focused && !m.name.is_empty())
+                .map(|m| m.name)
+        });
+        res.ok().flatten()
+    }
+
+    fn outputs(&self) -> Vec<String> {
+        let res = catch_unwind(|| {
+            let Some(monitors) = query_hypr_monitors() else {
+                return vec![];
+            };
+            let mut names: Vec<String> = monitors
+                .into_iter()
+                .filter(|m| !m.name.is_empty())
+                .map(|m| m.name)
+                .collect();
+            names.sort();
+            names
+        });
+        res.unwrap_or_default()
+    }
+
+    fn focus_output(&self, output: &str) {
+        let output = output.to_owned();
+        let _ = catch_unwind(move || {
+            let escaped = output.replace('\\', "\\\\").replace('"', "\\\"");
+            let cmd_lua = format!("dispatch hl.dsp.focus({{ monitor = \"{escaped}\" }})");
+            let res = query_hypr_command(&cmd_lua);
+            if res.as_deref().is_none_or(|r| r.starts_with("error:")) {
+                let cmd_legacy = format!("dispatch focusmonitor {output}");
+                let _ = query_hypr_command(&cmd_legacy);
+            }
+        });
+    }
+
     fn switch_workspace(&self, id: i64) {
         let _ = catch_unwind(|| {
             if id < 0 {
@@ -539,8 +581,17 @@ pub fn parse_hyprland_event(line: &str, current: &WorkspaceInfo) -> Option<Works
     None
 }
 
+pub fn parse_hyprland_focused_output(line: &str) -> Option<String> {
+    let data = line
+        .strip_prefix("focusedmonv2>>")
+        .or_else(|| line.strip_prefix("focusedmon>>"))?;
+    let mon = data.split(',').next()?.trim();
+    (!mon.is_empty()).then(|| mon.to_owned())
+}
+
 pub async fn run_events_listener(
     current_workspace: Arc<ArcSwap<WorkspaceInfo>>,
+    focused_output: Arc<ArcSwap<Option<String>>>,
     tx: broadcast::Sender<WorkspaceInfo>,
 ) {
     let signature = match std::env::var("HYPRLAND_INSTANCE_SIGNATURE") {
@@ -563,6 +614,12 @@ pub async fn run_events_listener(
         let mut reader = tokio::io::BufReader::new(stream).lines();
 
         while let Ok(Some(line)) = reader.next_line().await {
+            if let Some(mon) = parse_hyprland_focused_output(&line) {
+                let next = Some(mon);
+                if **focused_output.load() != next {
+                    focused_output.store(Arc::new(next));
+                }
+            }
             let parsed = parse_hyprland_event(&line, &current_workspace.load());
             let ws_opt = if let Some(ws) = parsed {
                 Some(ws)
@@ -764,5 +821,15 @@ mod tests {
                 special_name: None,
             })
         );
+
+        assert_eq!(
+            parse_hyprland_focused_output("focusedmon>>DP-2,5"),
+            Some("DP-2".to_string())
+        );
+        assert_eq!(
+            parse_hyprland_focused_output("focusedmonv2>>HDMI-A-1,3"),
+            Some("HDMI-A-1".to_string())
+        );
+        assert_eq!(parse_hyprland_focused_output("workspace>>4"), None);
     }
 }

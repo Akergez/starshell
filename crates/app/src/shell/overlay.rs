@@ -1,6 +1,6 @@
 use gpui::{
     AnyView, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Window, div,
+    ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
 use services::BarEdge;
@@ -22,6 +22,7 @@ pub struct Overlay {
     content: Content,
     focus: FocusHandle,
     generation: usize,
+    _activation: Subscription,
 }
 
 impl Overlay {
@@ -33,12 +34,18 @@ impl Overlay {
     ) -> Self {
         let content = applets::build(surface, window, cx);
         let focus = cx.focus_handle();
+        let activation = cx.observe_window_activation(window, |overlay, window, cx| {
+            if window.is_window_active() && !overlay.focus.contains_focused(window, cx) {
+                overlay.request_focus(window, cx);
+            }
+        });
         let overlay = Self {
             surface,
             anchor,
             content,
             focus,
             generation: 0,
+            _activation: activation,
         };
         overlay.request_focus(window, cx);
         overlay
@@ -107,7 +114,9 @@ impl Render for Overlay {
         let gap = Spacing::Medium.pixels(font_size);
         let applet_gap = gap + hidden_bar;
         let inset = Spacing::XLarge.pixels(font_size);
-        let width = self.width(font_size).min((viewport.width - inset * 2.0).max(px(0.0)));
+        let width = self
+            .width(font_size)
+            .min((viewport.width - inset * 2.0).max(px(0.0)));
         let bottom = Shell::bar_position(cx) == BarEdge::Bottom;
         let max_height = match self.surface {
             Surface::Launcher => {

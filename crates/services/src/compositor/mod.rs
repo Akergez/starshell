@@ -38,6 +38,13 @@ pub trait Compositor: Send + Sync {
     fn get_workspaces(&self) -> Vec<WorkspaceInfo> {
         vec![]
     }
+    fn focused_output(&self) -> Option<String> {
+        None
+    }
+    fn outputs(&self) -> Vec<String> {
+        vec![]
+    }
+    fn focus_output(&self, _output: &str) {}
     fn switch_workspace(&self, _id: i64) {}
     fn focus_notification_target(&self, _target: &crate::NotificationTarget) -> bool {
         false
@@ -93,6 +100,8 @@ pub struct CompositorService {
     refresh_rate: Arc<ArcSwap<f64>>,
     current_workspace: Arc<ArcSwap<WorkspaceInfo>>,
     workspaces: Arc<ArcSwap<Vec<WorkspaceInfo>>>,
+    focused_output: Arc<ArcSwap<Option<String>>>,
+    outputs: Arc<ArcSwap<Vec<String>>>,
     workspace_tx: broadcast::Sender<WorkspaceInfo>,
     keyboard_layouts: Arc<ArcSwap<KeyboardLayouts>>,
     keyboard_changed: Arc<Notify>,
@@ -120,12 +129,16 @@ impl CompositorService {
         let initial_ws = compositor.get_workspace().unwrap_or_default();
         let current_workspace = Arc::new(ArcSwap::from_pointee(initial_ws));
         let workspaces = Arc::new(ArcSwap::from_pointee(compositor.get_workspaces()));
+        let focused_output = Arc::new(ArcSwap::from_pointee(compositor.focused_output()));
+        let outputs = Arc::new(ArcSwap::from_pointee(compositor.outputs()));
         let (workspace_tx, _) = broadcast::channel(32);
 
         let service = Self {
             refresh_rate,
             current_workspace,
             workspaces,
+            focused_output,
+            outputs,
             workspace_tx,
             keyboard_layouts: Arc::new(ArcSwap::from_pointee(KeyboardLayouts::default())),
             keyboard_changed: Arc::new(Notify::new()),
@@ -228,6 +241,19 @@ impl CompositorService {
         (**self.workspaces.load()).clone()
     }
 
+    pub fn focused_output(&self) -> Option<String> {
+        (**self.focused_output.load()).clone()
+    }
+
+    pub fn outputs(&self) -> Vec<String> {
+        (**self.outputs.load()).clone()
+    }
+
+    pub fn focus_output(&self, output: &str) {
+        self.compositor.focus_output(output);
+        self.focused_output.store(Arc::new(Some(output.to_owned())));
+    }
+
     async fn refresh_workspace_list(&self) {
         let compositor = self.compositor.clone();
         if let Ok(list) = crate::spawn_blocking(move || compositor.get_workspaces()).await
@@ -281,6 +307,8 @@ impl CompositorService {
             mangowm::run_events_listener(
                 backend.clone(),
                 self.current_workspace.clone(),
+                self.focused_output.clone(),
+                self.outputs.clone(),
                 self.workspace_tx.clone(),
             )
             .await;
@@ -303,12 +331,14 @@ impl CompositorService {
         if self.backend == CompositorBackend::Hyprland {
             hyprland::run_events_listener(
                 self.current_workspace.clone(),
+                self.focused_output.clone(),
                 self.workspace_tx.clone(),
             )
             .await;
         } else if self.backend == CompositorBackend::Niri {
             niri::run_events_listener(
                 self.current_workspace.clone(),
+                self.focused_output.clone(),
                 self.workspace_tx.clone(),
                 self.keyboard_layouts.clone(),
                 self.keyboard_changed.clone(),
@@ -359,15 +389,27 @@ impl CompositorService {
             self.refresh_rate.store(Arc::new(rate));
 
             let compositor = self.compositor.clone();
-            if let Some(active) = crate::spawn_blocking(move || compositor.get_workspace())
-                .await
-                .ok()
-                .flatten()
+            if let Ok((active, focused_output, outputs)) = crate::spawn_blocking(move || {
+                (
+                    compositor.get_workspace(),
+                    compositor.focused_output(),
+                    compositor.outputs(),
+                )
+            })
+            .await
             {
-                let prev_ws = self.current_workspace.load();
-                if **prev_ws != active {
-                    self.current_workspace.store(Arc::new(active.clone()));
-                    let _ = self.workspace_tx.send(active);
+                if let Some(active) = active {
+                    let prev_ws = self.current_workspace.load();
+                    if **prev_ws != active {
+                        self.current_workspace.store(Arc::new(active.clone()));
+                        let _ = self.workspace_tx.send(active);
+                    }
+                }
+                if **self.focused_output.load() != focused_output {
+                    self.focused_output.store(Arc::new(focused_output));
+                }
+                if !outputs.is_empty() && **self.outputs.load() != outputs {
+                    self.outputs.store(Arc::new(outputs));
                 }
             }
 

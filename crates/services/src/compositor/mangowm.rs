@@ -115,6 +115,24 @@ impl Compositor for Mango {
         workspaces
     }
 
+    fn focused_output(&self) -> Option<String> {
+        let monitors = self.monitors.load();
+        Self::active_monitor(&monitors)
+            .filter(|monitor| !monitor.name.is_empty())
+            .map(|monitor| monitor.name.clone())
+    }
+
+    fn outputs(&self) -> Vec<String> {
+        let monitors = self.monitors.load();
+        let mut names: Vec<String> = monitors
+            .iter()
+            .filter(|monitor| !monitor.name.is_empty())
+            .map(|monitor| monitor.name.clone())
+            .collect();
+        names.sort();
+        names
+    }
+
     fn switch_workspace(&self, id: i64) {
         let Some(tag) = u32::try_from(id).ok().and_then(request::Tag::new) else {
             return;
@@ -297,6 +315,8 @@ pub async fn run_output_listener(backend: Mango) {
 pub async fn run_events_listener(
     backend: Mango,
     current_workspace: Arc<ArcSwap<WorkspaceInfo>>,
+    focused_output: Arc<ArcSwap<Option<String>>>,
+    outputs: Arc<ArcSwap<Vec<String>>>,
     tx: broadcast::Sender<WorkspaceInfo>,
 ) {
     loop {
@@ -306,6 +326,14 @@ pub async fn run_events_listener(
         {
             while let Some(Ok(response)) = events.next().await {
                 backend.monitors.store(Arc::new(response.monitors));
+                let active_output = backend.focused_output();
+                if **focused_output.load() != active_output {
+                    focused_output.store(Arc::new(active_output));
+                }
+                let output_names = backend.outputs();
+                if !output_names.is_empty() && **outputs.load() != output_names {
+                    outputs.store(Arc::new(output_names));
+                }
                 if let Some(workspace) = backend.get_workspace()
                     && **current_workspace.load() != workspace
                 {
@@ -557,14 +585,24 @@ mod tests {
             .unwrap()
             .unwrap();
         let current = Arc::new(ArcSwap::from_pointee(WorkspaceInfo::default()));
+        let focused_output = Arc::new(ArcSwap::from_pointee(None));
+        let outputs = Arc::new(ArcSwap::from_pointee(Vec::new()));
         let (tx, mut rx) = broadcast::channel(4);
-        let events = tokio::spawn(run_events_listener(backend, current.clone(), tx));
+        let events = tokio::spawn(run_events_listener(
+            backend,
+            current.clone(),
+            focused_output.clone(),
+            outputs.clone(),
+            tx,
+        ));
         let workspace = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(Some(workspace), Mango::workspace(3));
         assert_eq!(**current.load(), Mango::workspace(3).unwrap());
+        assert_eq!(**focused_output.load(), Some("DP-1".to_string()));
+        assert_eq!(**outputs.load(), vec!["DP-1".to_string()]);
         server.await.unwrap();
         events.abort();
         std::fs::remove_file(path).unwrap();

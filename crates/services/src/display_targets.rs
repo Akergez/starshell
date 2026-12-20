@@ -162,6 +162,104 @@ pub fn display_target(cx: &App, display: Option<DisplayId>) -> Option<DisplayTar
     }
 }
 
+pub fn display_target_for_output(cx: &App, output_name: &str) -> Option<DisplayTarget> {
+    let key = output_display_key(output_name);
+    display_targets(cx)
+        .into_iter()
+        .find(|target| target.key == key)
+}
+
+pub fn output_display_key(output_name: &str) -> DisplayKey {
+    DisplayKey::Output(uuid_v5_dns(output_name))
+}
+
+fn uuid_v5_dns(name: &str) -> String {
+    const NAMESPACE_DNS: [u8; 16] = [
+        0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30,
+        0xc8,
+    ];
+    let mut input = Vec::with_capacity(NAMESPACE_DNS.len() + name.len());
+    input.extend_from_slice(&NAMESPACE_DNS);
+    input.extend_from_slice(name.as_bytes());
+    let digest = sha1(&input);
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15],
+    )
+}
+
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity((data.len() + 9).div_ceil(64) * 64);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in padded.as_chunks::<64>().0 {
+        let mut w = [0u32; 80];
+        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*word);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, &word) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5a827999u32),
+                20..=39 => (b ^ c ^ d, 0x6ed9eba1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1bbcdcu32),
+                _ => (b ^ c ^ d, 0xca62c1d6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(word);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+
+    let mut out = [0u8; 20];
+    for (i, value) in h.iter().enumerate() {
+        out[i * 4..(i + 1) * 4].copy_from_slice(&value.to_be_bytes());
+    }
+    out
+}
+
 fn display_key(display: &dyn PlatformDisplay) -> DisplayKey {
     display.uuid().map_or_else(
         |_| DisplayKey::Anonymous(display.id()),
@@ -331,6 +429,22 @@ mod tests {
         assert_eq!(
             candidate.map(|candidate| candidate.id()),
             Some(DisplayId::new(312))
+        );
+    }
+
+    #[test]
+    fn output_display_key_matches_wayland_uuid_v5_dns() {
+        assert_eq!(
+            output_display_key("DP-1"),
+            DisplayKey::Output("09e7b298-aad0-546d-a4de-adcb9106fd7d".to_string())
+        );
+        assert_eq!(
+            output_display_key("HDMI-A-1"),
+            DisplayKey::Output("56f01978-2d1e-5e26-bbe4-cc5fd992f8af".to_string())
+        );
+        assert_eq!(
+            output_display_key("www.example.com"),
+            DisplayKey::Output("2ed6657d-e927-568b-95e1-2665a8aea6a2".to_string())
         );
     }
 }

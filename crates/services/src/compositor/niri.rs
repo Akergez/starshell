@@ -2,6 +2,7 @@ use crate::NotificationTarget;
 use crate::compositor::{Compositor, CompositorBackend, KeyboardLayouts, WorkspaceInfo};
 use arc_swap::ArcSwap;
 use niri_ipc::{Request, Response, socket::Socket};
+use std::collections::HashMap;
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -45,6 +46,14 @@ impl Niri {
             is_special,
             special_name,
         })
+    }
+
+    pub fn parse_focused_output(workspaces: &[niri_ipc::Workspace]) -> Option<String> {
+        workspaces
+            .iter()
+            .find(|w| w.is_focused)
+            .or_else(|| workspaces.iter().find(|w| w.is_active))
+            .and_then(|w| w.output.clone())
     }
 }
 
@@ -124,6 +133,50 @@ impl Compositor for Niri {
             list
         });
         res.unwrap_or_default()
+    }
+
+    fn focused_output(&self) -> Option<String> {
+        let res = catch_unwind(|| {
+            let Ok(mut socket) = Socket::connect() else {
+                return None;
+            };
+            if let Ok(Ok(Response::FocusedOutput(Some(output)))) =
+                socket.send(Request::FocusedOutput)
+                && !output.name.is_empty()
+            {
+                return Some(output.name);
+            }
+            if let Ok(Ok(Response::Workspaces(workspaces))) = socket.send(Request::Workspaces) {
+                return Self::parse_focused_output(&workspaces);
+            }
+            None
+        });
+        res.ok().flatten()
+    }
+
+    fn outputs(&self) -> Vec<String> {
+        let res = catch_unwind(|| {
+            let Ok(mut socket) = Socket::connect() else {
+                return vec![];
+            };
+            let Ok(Ok(Response::Outputs(outputs))) = socket.send(Request::Outputs) else {
+                return vec![];
+            };
+            let mut names: Vec<String> = outputs.into_keys().collect();
+            names.sort();
+            names
+        });
+        res.unwrap_or_default()
+    }
+
+    fn focus_output(&self, output: &str) {
+        let output = output.to_owned();
+        let _ = catch_unwind(move || {
+            let Ok(mut socket) = Socket::connect() else {
+                return;
+            };
+            let _ = socket.send(Request::Action(niri_ipc::Action::FocusMonitor { output }));
+        });
     }
 
     fn switch_workspace(&self, id: i64) {
@@ -338,6 +391,7 @@ pub(crate) async fn power_off_monitors(socket_path: &Path) -> anyhow::Result<()>
 
 pub async fn run_events_listener(
     current_workspace: Arc<ArcSwap<WorkspaceInfo>>,
+    focused_output: Arc<ArcSwap<Option<String>>>,
     tx: broadcast::Sender<WorkspaceInfo>,
     keyboard: Arc<ArcSwap<KeyboardLayouts>>,
     keyboard_changed: Arc<Notify>,
@@ -353,11 +407,35 @@ pub async fn run_events_listener(
                     return;
                 };
 
+                let mut workspace_outputs: HashMap<u64, String> = HashMap::new();
                 let mut read_event = socket.read_events();
                 while let Ok(event) = read_event() {
                     let should_update = match event {
-                        niri_ipc::Event::WorkspaceActivated { focused, .. } => focused,
-                        niri_ipc::Event::WorkspacesChanged { .. } => true,
+                        niri_ipc::Event::WorkspaceActivated { id, focused } => {
+                            if focused {
+                                let output = workspace_outputs
+                                    .get(&id)
+                                    .cloned()
+                                    .or_else(|| Niri::new().focused_output());
+                                if output.is_some() && **focused_output.load() != output {
+                                    focused_output.store(Arc::new(output));
+                                }
+                            }
+                            focused
+                        }
+                        niri_ipc::Event::WorkspacesChanged { workspaces } => {
+                            workspace_outputs.clear();
+                            for ws in &workspaces {
+                                if let Some(output) = &ws.output {
+                                    workspace_outputs.insert(ws.id, output.clone());
+                                }
+                            }
+                            let output = Niri::parse_focused_output(&workspaces);
+                            if output.is_some() && **focused_output.load() != output {
+                                focused_output.store(Arc::new(output));
+                            }
+                            true
+                        }
                         niri_ipc::Event::KeyboardLayoutsChanged { keyboard_layouts } => {
                             keyboard.store(Arc::new(KeyboardLayouts::new(
                                 keyboard_layouts.names,
@@ -540,12 +618,25 @@ mod tests {
     #[test]
     fn find_matching_window_prefers_pid_then_desktop_entry_then_app_name() {
         let windows = vec![
-            mock_window(1, Some("kitty"), Some("Telegram chat log"), Some(100), false, 5),
-            mock_window(2, Some("org.telegram.desktop"), Some("Telegram"), Some(200), false, 2),
+            mock_window(
+                1,
+                Some("kitty"),
+                Some("Telegram chat log"),
+                Some(100),
+                false,
+                5,
+            ),
+            mock_window(
+                2,
+                Some("org.telegram.desktop"),
+                Some("Telegram"),
+                Some(200),
+                false,
+                2,
+            ),
             mock_window(3, Some("firefox"), Some("Docs"), Some(300), false, 10),
         ];
 
-        // Exact PID beats everything.
         let by_pid = NotificationTarget {
             sender_pid: Some(300),
             desktop_entry: Some("org.telegram.desktop".to_string()),
@@ -554,7 +645,6 @@ mod tests {
         };
         assert_eq!(find_matching_window_id(&windows, &by_pid), Some(3));
 
-        // desktop-entry matches app_id (including with .desktop suffix).
         let by_entry = NotificationTarget {
             sender_pid: Some(999),
             desktop_entry: Some("org.telegram.desktop.desktop".to_string()),
@@ -563,7 +653,6 @@ mod tests {
         };
         assert_eq!(find_matching_window_id(&windows, &by_entry), Some(2));
 
-        // app_name matches app_id substring over title substring.
         let by_name = NotificationTarget {
             sender_pid: None,
             desktop_entry: None,
@@ -572,7 +661,6 @@ mod tests {
         };
         assert_eq!(find_matching_window_id(&windows, &by_name), Some(2));
 
-        // Unmatched notification returns None.
         let unknown = NotificationTarget {
             sender_pid: None,
             desktop_entry: None,
@@ -602,5 +690,36 @@ mod tests {
             mock_window(11, Some("firefox"), Some("Tab B"), Some(100), false, 50),
         ];
         assert_eq!(find_matching_window_id(&no_urgent, &target), Some(11));
+    }
+
+    #[test]
+    fn test_parse_niri_focused_output() {
+        let workspaces = vec![
+            niri_ipc::Workspace {
+                id: 1,
+                idx: 1,
+                name: None,
+                output: Some("DP-1".to_string()),
+                is_urgent: false,
+                is_active: true,
+                is_focused: false,
+                active_window_id: None,
+            },
+            niri_ipc::Workspace {
+                id: 2,
+                idx: 1,
+                name: None,
+                output: Some("HDMI-A-1".to_string()),
+                is_urgent: false,
+                is_active: true,
+                is_focused: true,
+                active_window_id: None,
+            },
+        ];
+
+        assert_eq!(
+            Niri::parse_focused_output(&workspaces),
+            Some("HDMI-A-1".to_string())
+        );
     }
 }

@@ -323,14 +323,15 @@ impl ShellApplet for SearchApplet {
     }
 
     fn render_bar(&self, ctx: &BarContext<'_>, _cx: &App) -> Option<AnyElement> {
+        let display = ctx.display;
         Some(
             Chip::new("bar-launcher")
                 .icon("layout-grid.svg")
                 .selected(ctx.current == Some(Surface::Launcher))
                 .render(ctx.theme)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();
-                    Shell::toggle(Surface::Launcher, Placement::default(), cx);
+                    Shell::toggle(Surface::Launcher, Placement { display, x: None }, cx);
                 })
                 .into_any_element(),
         )
