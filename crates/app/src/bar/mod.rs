@@ -6,7 +6,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, img,
     prelude::FluentBuilder, svg,
 };
-use services::{AppState, BarConfig, BarEdge, BarLayout, BarModule};
+use services::{
+    AppState, BarConfig, BarEdge, BarLayout, BarMode, BarModule, DisplayKey, output_display_key,
+};
 use ui::theme::Theme;
 use ui::tokens::{IconSize, Spacing, TextSize, motion, size, units};
 
@@ -18,8 +20,11 @@ pub use icons::{battery_icon, network_icon, volume_icon};
 
 pub struct Bar {
     display: Option<DisplayId>,
+    display_key: Option<DisplayKey>,
     state: Entity<ShellState>,
     revealed: bool,
+    last_maximized: bool,
+    sticky_window_controls: bool,
     pointer_inside: bool,
     drag: Option<Task<()>>,
     applied_region: Option<(bool, gpui::Size<gpui::Pixels>)>,
@@ -33,28 +38,63 @@ fn autohide_enabled(cx: &App) -> bool {
 }
 
 impl Bar {
-    pub fn new(display: Option<DisplayId>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn matches_focused_output(&self, snapshot: &Snapshot) -> bool {
+        match (&self.display_key, &snapshot.active_window_output) {
+            (Some(bar_key), Some(win_output)) => *bar_key == output_display_key(win_output),
+            (Some(_), None) => false,
+            (None, _) => true,
+        }
+    }
+
+    fn fullscreen_on_this_display(&self, cx: &App) -> bool {
+        let snapshot = ShellState::snapshot(cx);
+        snapshot.active_window_fullscreen && self.matches_focused_output(&snapshot)
+    }
+
+    fn bar_should_hide(&self, cx: &App) -> bool {
+        autohide_enabled(cx) || self.fullscreen_on_this_display(cx)
+    }
+
+    pub fn new(
+        display: Option<DisplayId>,
+        display_key: Option<DisplayKey>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let state = ShellState::global(cx);
         let observe = cx.observe(&state, |_, _, cx| cx.notify());
         let bounds = cx.observe_window_bounds(window, Self::apply_input_region);
         cx.defer_in(window, |bar: &mut Bar, window, cx| {
             bar.sync_visibility(window, cx)
         });
-        Self {
+        let snapshot = ShellState::snapshot(cx);
+        let bar = Self {
             display,
+            display_key,
             state,
-            revealed: !autohide_enabled(cx),
+            revealed: true,
+            last_maximized: false,
+            sticky_window_controls: false,
             pointer_inside: false,
             drag: None,
             applied_region: None,
             hide: None,
             _observe: observe,
             _bounds: bounds,
+        };
+        let revealed = !bar.bar_should_hide(cx);
+        let last_maximized = snapshot.active_window_maximized
+            && bar.matches_focused_output(&snapshot)
+            && cx.global::<AppState>().config.get().bar.mode != BarMode::Launcher;
+        Self {
+            revealed,
+            last_maximized,
+            ..bar
         }
     }
 
     fn apply_input_region(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let full = self.revealed || !autohide_enabled(cx);
+        let full = self.revealed || !self.bar_should_hide(cx);
         let viewport = window.viewport_size();
         if self.applied_region == Some((full, viewport)) {
             return;
@@ -118,12 +158,15 @@ impl Bar {
     }
 
     pub(crate) fn sync_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !autohide_enabled(cx) {
+        if !self.bar_should_hide(cx) {
             self.hide = None;
             self.set_revealed(true, window, cx);
             return;
         }
-        if self.pointer_inside || self.drag.is_some() || Shell::current(cx).is_some() {
+        let fullscreen = self.fullscreen_on_this_display(cx);
+        if !fullscreen
+            && (self.pointer_inside || self.drag.is_some() || Shell::current(cx).is_some())
+        {
             self.hide = None;
             self.set_revealed(true, window, cx);
             return;
@@ -279,11 +322,16 @@ impl Bar {
         current: Option<Surface>,
         cx: &App,
     ) -> gpui::Div {
+        let launcher_mode = cx.global::<AppState>().config.get().bar.mode == BarMode::Launcher;
         let ctx = BarContext {
             display: self.display,
             snapshot,
             theme,
             current,
+            sticky_window_controls: !launcher_mode && self.sticky_window_controls,
+            show_window_controls: !launcher_mode
+                && snapshot.active_window_maximized
+                && self.matches_focused_output(snapshot),
         };
         div()
             .flex()
@@ -298,11 +346,27 @@ impl Bar {
 }
 
 impl Render for Bar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<Theme>();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let config = cx.global::<AppState>().config.get();
         let bar: &BarConfig = &config.bar;
         let snapshot = self.state.read(cx).snapshot.clone();
+        let launcher_mode = bar.mode == BarMode::Launcher;
+        let maximized =
+            !launcher_mode && snapshot.active_window_maximized && self.matches_focused_output(&snapshot);
+        if maximized != self.last_maximized {
+            self.last_maximized = maximized;
+            cx.defer_in(window, |bar, window, cx| bar.sync_visibility(window, cx));
+        }
+        if maximized {
+            self.sticky_window_controls = true;
+        } else if launcher_mode
+            || (!self.pointer_inside
+                && Shell::current(cx).is_none()
+                && (!self.bar_should_hide(cx) || !self.revealed))
+        {
+            self.sticky_window_controls = false;
+        }
+        let theme = cx.global::<Theme>();
         let current = Shell::current(cx);
         let bottom = bar.edge == BarEdge::Bottom;
         let start = self.section(
@@ -327,7 +391,7 @@ impl Render for Bar {
             cx,
         );
 
-        let hidden_offset = if self.revealed || !bar.autohide {
+        let hidden_offset = if self.revealed || !self.bar_should_hide(cx) {
             0.0
         } else if bottom {
             bar.clamped_height()

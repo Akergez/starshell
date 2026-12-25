@@ -32,10 +32,11 @@ pub enum BarModule {
     Audio,
     Displays,
     ControlCenter,
+    WindowControls,
 }
 
 impl BarModule {
-    pub const ALL: [BarModule; 14] = [
+    pub const ALL: [BarModule; 15] = [
         Self::Launcher,
         Self::Workspaces,
         Self::Media,
@@ -50,6 +51,7 @@ impl BarModule {
         Self::Audio,
         Self::Displays,
         Self::ControlCenter,
+        Self::WindowControls,
     ];
 
     pub fn key(self) -> &'static str {
@@ -68,6 +70,7 @@ impl BarModule {
             Self::Audio => "audio",
             Self::Displays => "displays",
             Self::ControlCenter => "control-center",
+            Self::WindowControls => "window-controls",
         }
     }
 
