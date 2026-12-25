@@ -2,6 +2,7 @@ pub mod hyprland;
 pub mod keyboard;
 pub mod mangowm;
 pub mod niri;
+pub mod titlebar;
 
 use arc_swap::ArcSwap;
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ use std::time::Duration;
 use tokio::sync::{Notify, broadcast};
 
 pub use keyboard::KeyboardLayouts;
+pub use titlebar::start_niri_titlebar_enforcer;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceInfo {

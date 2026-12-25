@@ -137,6 +137,7 @@ pub struct BarConfig {
     pub edge: BarEdge,
     pub autohide: bool,
     pub autohide_delay_ms: u64,
+    pub hide_maximized_titlebars: bool,
     pub layout: BarLayout,
 }
 
@@ -148,6 +149,7 @@ impl Default for BarConfig {
             edge: BarEdge::Top,
             autohide: false,
             autohide_delay_ms: 500,
+            hide_maximized_titlebars: false,
             layout: BarLayout::default(),
         }
     }

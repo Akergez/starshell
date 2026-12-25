@@ -509,11 +509,33 @@ impl SettingsApp {
                     .control(
                         Toggle::new("bar-autohide", "", cfg.bar.autohide)
                             .immediate(true)
-                            .on_change(move |on, _, cx| {
-                                this.update(cx, |app, cx| {
-                                    app.update_config(cx, |cfg| cfg.bar.autohide = on);
-                                });
+                            .on_change({
+                                let this = this.clone();
+                                move |on, _, cx| {
+                                    this.update(cx, |app, cx| {
+                                        app.update_config(cx, |cfg| cfg.bar.autohide = on);
+                                    });
+                                }
                             }),
+                    ),
+            )
+            .child(
+                Setting::new("Hide maximized titlebars")
+                    .detail("Hide CSD titlebars on maximized windows when window controls are on the bar (niri)")
+                    .control(
+                        Toggle::new(
+                            "bar-hide-maximized-titlebars",
+                            "",
+                            cfg.bar.hide_maximized_titlebars,
+                        )
+                        .immediate(true)
+                        .on_change(move |on, _, cx| {
+                            this.update(cx, |app, cx| {
+                                app.update_config(cx, |cfg| {
+                                    cfg.bar.hide_maximized_titlebars = on;
+                                });
+                            });
+                        }),
                     ),
             );
 
