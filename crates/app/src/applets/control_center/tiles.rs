@@ -290,6 +290,10 @@ mod tests {
             record_seconds: 0,
             shelf_count: 0,
             keyboard_layout: None,
+            active_window_id: None,
+            active_window_output: None,
+            active_window_maximized: false,
+            active_window_fullscreen: false,
         }
     }
 

@@ -7,7 +7,7 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, img,
     prelude::FluentBuilder, svg,
 };
-use services::{AppState, BarModule, RecordStatus};
+use services::{AppState, BarMode, BarModule, RecordStatus};
 use ui::theme::{Theme, mix};
 use ui::tokens::{IconSize, Spacing, TextSize, motion, size, units};
 
@@ -38,6 +38,8 @@ pub struct BarContext<'a> {
     pub snapshot: &'a Snapshot,
     pub theme: &'a Theme,
     pub current: Option<Surface>,
+    pub sticky_window_controls: bool,
+    pub show_window_controls: bool,
 }
 
 impl BarContext<'_> {
@@ -168,6 +170,7 @@ struct SystemAppletDef;
 struct AudioAppletDef;
 struct DisplaysAppletDef;
 struct ControlCenterAppletDef;
+struct WindowControlsAppletDef;
 
 static SEARCH: SearchApplet = SearchApplet;
 static WORKSPACES: WorkspacesApplet = WorkspacesApplet;
@@ -183,6 +186,7 @@ static SYSTEM: SystemAppletDef = SystemAppletDef;
 static AUDIO: AudioAppletDef = AudioAppletDef;
 static DISPLAYS: DisplaysAppletDef = DisplaysAppletDef;
 static CONTROL_CENTER: ControlCenterAppletDef = ControlCenterAppletDef;
+static WINDOW_CONTROLS: WindowControlsAppletDef = WindowControlsAppletDef;
 
 pub fn applet(module: BarModule) -> &'static dyn ShellApplet {
     match module {
@@ -200,6 +204,7 @@ pub fn applet(module: BarModule) -> &'static dyn ShellApplet {
         BarModule::Audio => &AUDIO,
         BarModule::Displays => &DISPLAYS,
         BarModule::ControlCenter => &CONTROL_CENTER,
+        BarModule::WindowControls => &WINDOW_CONTROLS,
     }
 }
 
@@ -1242,6 +1247,74 @@ impl ShellApplet for ControlCenterAppletDef {
                 }
             },
         }
+    }
+}
+
+fn run_sh(command: impl Into<String>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    let command = command.into();
+    move |_, _, cx| {
+        cx.stop_propagation();
+        let command = command.clone();
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(command)
+                .status();
+        });
+    }
+}
+
+impl ShellApplet for WindowControlsAppletDef {
+    fn module(&self) -> BarModule {
+        BarModule::WindowControls
+    }
+
+    fn render_bar(&self, ctx: &BarContext<'_>, cx: &App) -> Option<AnyElement> {
+        if cx.global::<AppState>().config.get().bar.mode == BarMode::Launcher {
+            return None;
+        }
+        if !ctx.show_window_controls && !ctx.sticky_window_controls {
+            return None;
+        }
+        let id = ctx.snapshot.active_window_id?;
+        let minimize = format!(
+            "niri msg action move-window-to-workspace --window-id {id} 9 && niri msg action focus-workspace-previous"
+        );
+        let maximize = format!("niri msg action maximize-window-to-edges --id {id}");
+        let close = format!("niri msg action close-window --id {id}");
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(Spacing::XXSmall.rems())
+                .child(
+                    Chip::new("bar-window-minimize")
+                        .icon("minus-circle.svg")
+                        .render(ctx.theme)
+                        .on_mouse_down(MouseButton::Left, run_sh(minimize)),
+                )
+                .child(
+                    Chip::new("bar-window-maximize")
+                        .icon("square.svg")
+                        .render(ctx.theme)
+                        .on_mouse_down(MouseButton::Left, run_sh(maximize)),
+                )
+                .child(
+                    Chip::new("bar-window-close")
+                        .icon("x.svg")
+                        .render(ctx.theme)
+                        .on_mouse_down(MouseButton::Left, run_sh(close)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_launcher_pill(&self, _ctx: &LauncherPillContext<'_>, _cx: &App) -> Option<AnyElement> {
+        None
+    }
+
+    fn gui(&self) -> AppletGui {
+        AppletGui::Inline
     }
 }
 

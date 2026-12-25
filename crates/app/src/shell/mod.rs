@@ -436,10 +436,11 @@ impl Shell {
         let display = candidate.id();
         let presented = Arc::new(AtomicBool::new(false));
         let frame_seen = presented.clone();
+        let bar_key = target.key().clone();
         let opened = cx.open_window(bar_options(candidate, cx), |window, cx| {
             window.on_next_frame(move |_, _| frame_seen.store(true, Ordering::Relaxed));
             window.set_rem_size(cx.global::<Theme>().font_size());
-            cx.new(|cx| Bar::new(Some(display), window, cx))
+            cx.new(|cx| Bar::new(Some(display), Some(bar_key), window, cx))
         });
         match opened {
             Ok(handle) => Some(BarCover {

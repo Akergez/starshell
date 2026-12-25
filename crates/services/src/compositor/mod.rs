@@ -2,6 +2,7 @@ pub mod hyprland;
 pub mod keyboard;
 pub mod mangowm;
 pub mod niri;
+pub mod titlebar;
 
 use arc_swap::ArcSwap;
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ use std::time::Duration;
 use tokio::sync::{Notify, broadcast};
 
 pub use keyboard::KeyboardLayouts;
+pub use titlebar::start_niri_titlebar_enforcer;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceInfo {
@@ -30,6 +32,14 @@ impl Default for WorkspaceInfo {
             special_name: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FocusedWindowState {
+    pub id: Option<u64>,
+    pub output: Option<String>,
+    pub maximized: bool,
+    pub fullscreen: bool,
 }
 
 pub trait Compositor: Send + Sync {
@@ -200,6 +210,65 @@ impl CompositorService {
             .as_str()
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
+    }
+
+    /// Focused window state along with the output it lives on, evaluated
+    /// against that output's own logical geometry instead of the widest screen.
+    pub fn focused_window_state(&self) -> FocusedWindowState {
+        if self.backend != CompositorBackend::Niri {
+            return FocusedWindowState::default();
+        }
+        let res = std::panic::catch_unwind(|| {
+            let Ok(mut socket) = niri_ipc::socket::Socket::connect() else {
+                return FocusedWindowState::default();
+            };
+            let Ok(Ok(niri_ipc::Response::FocusedWindow(Some(window)))) =
+                socket.send(niri_ipc::Request::FocusedWindow)
+            else {
+                return FocusedWindowState::default();
+            };
+            let output_name = window.workspace_id.and_then(|ws_id| {
+                let Ok(Ok(niri_ipc::Response::Workspaces(workspaces))) =
+                    socket.send(niri_ipc::Request::Workspaces)
+                else {
+                    return None;
+                };
+                workspaces
+                    .into_iter()
+                    .find(|ws| ws.id == ws_id)
+                    .and_then(|ws| ws.output)
+            });
+            let (out_w, out_h) = output_name
+                .as_deref()
+                .and_then(|name| {
+                    let Ok(Ok(niri_ipc::Response::Outputs(outputs))) =
+                        socket.send(niri_ipc::Request::Outputs)
+                    else {
+                        return None;
+                    };
+                    let logical = outputs.get(name)?.logical?;
+                    Some((logical.width as f64, logical.height as f64))
+                })
+                .unwrap_or((0.0, 0.0));
+            let tile_width = window.layout.tile_size.0;
+            let win_w = window.layout.window_size.0 as f64;
+            let win_h = window.layout.window_size.1 as f64;
+            // A maximized-to-edges window can be narrower than the whole output
+            // when another window is visible next to it; 75% still separates it
+            // from an ordinary tiled window.
+            let maximized = out_w > 0.0 && tile_width >= out_w * 0.75;
+            let fullscreen = out_w > 0.0
+                && out_h > 0.0
+                && (win_w - out_w).abs() <= 5.0
+                && (win_h - out_h).abs() <= 5.0;
+            FocusedWindowState {
+                id: Some(window.id),
+                output: output_name,
+                maximized,
+                fullscreen,
+            }
+        });
+        res.unwrap_or_default()
     }
 
     pub fn get_refresh_rate(&self) -> f64 {
