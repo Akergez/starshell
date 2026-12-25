@@ -524,10 +524,27 @@ impl SettingsApp {
             .into_any_element()
     }
 
-    fn render_apps(&self) -> AnyElement {
+    fn render_apps(&self, cfg: &AppConfig, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity();
         let content = v_flex()
             .gap_4()
             .p_4()
+            .child(SectionHeader::new("Launcher"))
+            .child(
+                Setting::new("Open windows first")
+                    .detail("Show already running application windows before app launch entries")
+                    .control(
+                        Toggle::new("launcher-windows-first", "", cfg.launcher.open_windows_first)
+                            .immediate(true)
+                            .on_change(move |on, _, cx| {
+                                this.update(cx, |app, cx| {
+                                    app.update_config(cx, |cfg| {
+                                        cfg.launcher.open_windows_first = on;
+                                    });
+                                });
+                            }),
+                    ),
+            )
             .child(SectionHeader::new("Default Applications"))
             .child(
                 Setting::new("Terminal")
@@ -786,7 +803,7 @@ impl SettingsApp {
             SettingsRoute::Appearance => self.render_appearance(&cfg, cx),
             SettingsRoute::Wallpapers => self.render_wallpapers(cx),
             SettingsRoute::Bar => self.render_bar(&cfg, cx),
-            SettingsRoute::Apps => self.render_apps(),
+            SettingsRoute::Apps => self.render_apps(&cfg, cx),
             SettingsRoute::Media => self.render_media(&cfg, cx),
             SettingsRoute::LockScreen => self.render_lockscreen(&cfg, cx),
             SettingsRoute::Record => self.render_record(&cfg, cx),

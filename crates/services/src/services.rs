@@ -40,7 +40,7 @@ pub use clipboard::{ClipboardItem, ClipboardService, Snippet};
 pub use compositor::{CompositorService, KeyboardLayouts, WorkspaceInfo};
 pub use config::{
     AppConfig, BarConfig, BarEdge, BarLayout, BarMode, BarModule, ConfigService, Defaults,
-    LockScreenConfig, LockscreenConfig, MprisConfig, UIConfig, UiConfig,
+    LauncherConfig, LockScreenConfig, LockscreenConfig, MprisConfig, UIConfig, UiConfig,
 };
 #[cfg(feature = "gpui-shell")]
 pub use display_targets::{
