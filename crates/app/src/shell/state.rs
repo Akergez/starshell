@@ -104,6 +104,7 @@ impl Global for GlobalShellState {}
 
 impl ShellState {
     pub fn init(cx: &mut App) -> Entity<Self> {
+        services::start_niri_titlebar_enforcer(cx.global::<AppState>().config.clone());
         let state = cx.new(|cx| {
             let poll = cx.spawn(async move |this, cx| {
                 loop {

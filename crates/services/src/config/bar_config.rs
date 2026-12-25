@@ -138,6 +138,7 @@ pub struct BarConfig {
     pub autohide: bool,
     pub autohide_delay_ms: u64,
     pub outputs: Vec<String>,
+    pub hide_maximized_titlebars: bool,
     pub layout: BarLayout,
 }
 
@@ -150,6 +151,7 @@ impl Default for BarConfig {
             autohide: false,
             autohide_delay_ms: 500,
             outputs: Vec::new(),
+            hide_maximized_titlebars: false,
             layout: BarLayout::default(),
         }
     }

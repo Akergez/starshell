@@ -590,6 +590,28 @@ impl SettingsApp {
                             }),
                     ),
             )
+            .child(
+                Setting::new("Hide maximized titlebars")
+                    .detail("Hide CSD titlebars on maximized windows when window controls are on the bar (niri)")
+                    .control(
+                        Toggle::new(
+                            "bar-hide-maximized-titlebars",
+                            "",
+                            cfg.bar.hide_maximized_titlebars,
+                        )
+                        .immediate(true)
+                        .on_change({
+                            let this = this.clone();
+                            move |on, _, cx| {
+                                this.update(cx, |app, cx| {
+                                    app.update_config(cx, |cfg| {
+                                        cfg.bar.hide_maximized_titlebars = on;
+                                    });
+                                });
+                            }
+                        }),
+                    ),
+            )
             .child(SectionHeader::new("Monitors"))
             .child(
                 Setting::new("Show bar on")

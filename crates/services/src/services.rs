@@ -39,7 +39,7 @@ pub use app_state::AppState;
 pub use clipboard::{ClipboardItem, ClipboardService, Snippet};
 pub use compositor::{
     CompositorService, FocusedWindowState, FocusedWindowTarget, KeyboardLayouts, OutputInfo,
-    WorkspaceInfo,
+    WorkspaceInfo, start_niri_titlebar_enforcer,
 };
 pub use config::{
     AppConfig, BarConfig, BarEdge, BarLayout, BarMode, BarModule, ClipboardConfig,
