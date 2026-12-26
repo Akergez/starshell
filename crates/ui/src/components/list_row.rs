@@ -113,7 +113,7 @@ impl RenderOnce for ListRow {
             theme.text_muted()
         };
         let interactive = self.on_click.is_some() && !self.disabled;
-        let small_text = TextSize::Small.pixels(theme.font_size);
+        let small_text = TextSize::Small.rems();
 
         div()
             .id(self.id)

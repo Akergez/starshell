@@ -121,7 +121,7 @@ pub fn render(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(TextSize::Small.pixels(theme.font_size))
+                .text_size(TextSize::Small.rems())
                 .text_color(theme.text_muted())
                 .child(subtitle),
         )

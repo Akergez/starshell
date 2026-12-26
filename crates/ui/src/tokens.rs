@@ -101,6 +101,10 @@ impl TextSize {
     pub fn pixels(self, font_size: f32) -> Pixels {
         px((font_size * self.fraction()).max(MINIMUM_TEXT_SIZE).round())
     }
+
+    pub fn rems(self) -> Rems {
+        rems(self.fraction())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +148,7 @@ pub mod size {
     pub const PANEL_MIN_HEIGHT: f32 = 160.0;
     pub const VIEWPORT_INSET: f32 = 48.0;
     pub const TILE: f32 = 60.0;
+    pub const CONTROL_CENTER_TILE: f32 = 48.0;
     pub const CONTROL: f32 = 34.0;
     pub const PERCENTAGE_LABEL: f32 = 36.0;
     pub const APPLICATION_ICON: f32 = 28.0;

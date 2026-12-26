@@ -162,7 +162,7 @@ impl RenderOnce for Tile {
         .min_w_0()
         .gap(Spacing::Medium.rems())
         .px(Spacing::Large.rems())
-        .py(Spacing::Medium.rems())
+        .py(Spacing::XSmall.rems())
         .rounded_l(inner_radius)
         .when(!has_chevron, |body| body.rounded_r(inner_radius))
         .child(
@@ -180,7 +180,7 @@ impl RenderOnce for Tile {
                 .child(
                     div()
                         .truncate()
-                        .text_size(TextSize::Default.pixels(theme.font_size))
+                        .text_size(TextSize::Default.rems())
                         .font_weight(if self.active {
                             FontWeight::SEMIBOLD
                         } else {
@@ -193,7 +193,7 @@ impl RenderOnce for Tile {
                     column.child(
                         div()
                             .truncate()
-                            .text_size(TextSize::Small.pixels(theme.font_size))
+                            .text_size(TextSize::Small.rems())
                             .text_color(colors.status)
                             .child(self.status),
                     )
@@ -207,7 +207,7 @@ impl RenderOnce for Tile {
             .flex_1()
             .flex_basis(gpui::relative(0.0))
             .min_w_0()
-            .min_h(units(size::TILE))
+            .min_h(units(size::CONTROL_CENTER_TILE))
             .overflow_hidden()
             .rounded(units(outer_radius))
             .border_1()
