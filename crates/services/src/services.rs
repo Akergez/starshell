@@ -37,10 +37,13 @@ pub use supervisor::supervise_daemon;
 
 pub use app_state::AppState;
 pub use clipboard::{ClipboardItem, ClipboardService, Snippet};
-pub use compositor::{CompositorService, KeyboardLayouts, OutputInfo, WorkspaceInfo};
+pub use compositor::{
+    CompositorService, FocusedWindowTarget, KeyboardLayouts, OutputInfo, WorkspaceInfo,
+};
 pub use config::{
-    AppConfig, BarConfig, BarEdge, BarLayout, BarMode, BarModule, ConfigService, Defaults,
-    LauncherConfig, LockScreenConfig, LockscreenConfig, MprisConfig, UIConfig, UiConfig,
+    AppConfig, BarConfig, BarEdge, BarLayout, BarMode, BarModule, ClipboardConfig,
+    ClipboardPosition, ConfigService, Defaults, LauncherConfig, LockScreenConfig,
+    LockscreenConfig, MprisConfig, UIConfig, UiConfig,
 };
 #[cfg(feature = "gpui-shell")]
 pub use display_targets::{

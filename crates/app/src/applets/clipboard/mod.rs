@@ -5,12 +5,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div,
-    img, prelude::FluentBuilder, svg,
+    AnyElement, Context, ElementId, FocusHandle, Global, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Task,
+    Window, div, img, prelude::FluentBuilder, svg,
 };
 use model::{ClipboardModel, ClipboardTab};
-use services::{AppState, clipboard::ClipboardContent};
+use services::{AppState, FocusedWindowTarget, clipboard::ClipboardContent};
 use ui::components::{
     Button, ButtonSize, ButtonVariant, IconButton, Input, InputState, ListRow, SegmentedControl,
     caption, panel,
@@ -21,6 +21,17 @@ use worker::Request;
 
 use crate::shell::Shell;
 
+const INITIAL_VISIBLE_ROWS: usize = 50;
+const VISIBLE_ROWS_STEP: usize = 50;
+
+#[derive(Default)]
+struct ClipboardUiCache {
+    images: HashMap<String, Arc<gpui::Image>>,
+    pinned: Vec<String>,
+}
+
+impl Global for ClipboardUiCache {}
+
 pub struct ClipboardApplet {
     model: ClipboardModel,
     search: InputState,
@@ -29,6 +40,8 @@ pub struct ClipboardApplet {
     error: Option<String>,
     pinned: Vec<String>,
     images: HashMap<String, Arc<gpui::Image>>,
+    visible_limit: usize,
+    target_window: Option<FocusedWindowTarget>,
     scroll: ScrollHandle,
     focus: FocusHandle,
     sender: tokio::sync::mpsc::UnboundedSender<Request>,
@@ -38,10 +51,28 @@ pub struct ClipboardApplet {
 
 impl ClipboardApplet {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let target_window = Shell::last_focused_window(cx);
+        let clipboard = cx.global::<AppState>().clipboard.clone();
+        let (initial_stamp, initial_items) = clipboard.fresh_or_cached_history();
+        let snippets = clipboard.get_snippets();
+        let ui_cache = cx.default_global::<ClipboardUiCache>();
+        let initial_images = ui_cache.images.clone();
+        let initial_pinned = ui_cache.pinned.clone();
+        let loading = false;
+
+        let mut model = ClipboardModel::default();
+        model.update(initial_items.clone(), snippets);
+
         let (sender, mut receiver, worker) = {
             let _guard = services::tokio_handle().enter();
-            worker::start(cx.global::<AppState>().clipboard.clone())
+            worker::start(
+                clipboard,
+                initial_stamp,
+                initial_items,
+                initial_images.clone(),
+            )
         };
+
         let replies = cx.spawn(async move |this, cx| {
             while let Some(reply) = receiver.recv().await {
                 let updated = this.update(cx, |applet: &mut ClipboardApplet, cx| {
@@ -52,14 +83,40 @@ impl ClipboardApplet {
                     if reply.finished || reply.error.is_some() {
                         applet.error = reply.error;
                     }
-                    applet.pinned = reply.pinned;
-                    applet.images = reply.images;
-                    applet.model.update(reply.items, reply.snippets);
-                    if let Some((_, content)) = reply.copied {
-                        if let ClipboardContent::Text(text) = content {
+                    if let Some(pinned) = reply.pinned {
+                        applet.pinned = pinned.clone();
+                        cx.default_global::<ClipboardUiCache>().pinned = pinned;
+                    }
+                    if let Some(images) = reply.images {
+                        applet.images = images.clone();
+                        cx.default_global::<ClipboardUiCache>().images = images;
+                    }
+                    match (reply.items, reply.snippets) {
+                        (Some(items), Some(snippets)) => applet.model.update(items, snippets),
+                        (Some(items), None) => {
+                            let snippets = applet.model.snippets.clone();
+                            applet.model.update(items, snippets);
+                        }
+                        (None, Some(snippets)) => {
+                            let items = applet.model.items.clone();
+                            applet.model.update(items, snippets);
+                        }
+                        (None, None) => {}
+                    }
+                    if let Some(copied) = reply.copied {
+                        if !copied.copied_via_wl_copy
+                            && let ClipboardContent::Text(text) = copied.content
+                        {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                         }
+                        let state = cx.global::<AppState>();
+                        let auto_paste = state.config.get().clipboard.auto_paste;
+                        let compositor = state.compositor.clone();
+                        let target = applet.target_window.clone();
                         Shell::close(cx);
+                        if auto_paste {
+                            services::clipboard::auto_paste_after_close(compositor, target);
+                        }
                     }
                     cx.notify();
                 });
@@ -69,18 +126,20 @@ impl ClipboardApplet {
             }
         });
         let _ = sender.send(Request::Active(true));
-        let _ = sender.send(Request::Refresh);
+        let _ = sender.send(Request::Refresh { force: false });
         Self {
-            model: ClipboardModel::default(),
+            model,
             search: InputState::new("")
                 .with_placeholder("Search history")
                 .with_focused(true)
                 .with_max_len(120),
-            loading: true,
+            loading,
             busy: false,
             error: None,
-            pinned: Vec::new(),
-            images: HashMap::new(),
+            pinned: initial_pinned,
+            images: initial_images,
+            visible_limit: INITIAL_VISIBLE_ROWS,
+            target_window,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             sender,
@@ -111,18 +170,26 @@ impl ClipboardApplet {
             return;
         };
         let request = match self.model.tab {
-            ClipboardTab::History => Request::Copy(self.model.items[index].clone(), 0),
-            ClipboardTab::Snippets => {
-                Request::CopyText(self.model.snippets[index].content.clone(), 0)
-            }
+            ClipboardTab::History => Request::Copy(self.model.items[index].clone()),
+            ClipboardTab::Snippets => Request::CopyText(self.model.snippets[index].content.clone()),
         };
         self.request(request, cx);
     }
 
     fn switch_tab(&mut self, tab: ClipboardTab, cx: &mut Context<Self>) {
         self.model.switch(tab);
+        self.visible_limit = INITIAL_VISIBLE_ROWS;
         self.scroll.scroll_to_item(0);
         cx.notify();
+    }
+
+    fn ensure_selection_visible(&mut self) {
+        if self.model.selected + 10 >= self.visible_limit
+            && self.visible_limit < self.model.filtered.len()
+        {
+            self.visible_limit = (self.model.selected + VISIBLE_ROWS_STEP)
+                .min(self.model.filtered.len());
+        }
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -135,6 +202,7 @@ impl ClipboardApplet {
                 }
                 self.search.clear();
                 self.model.search(String::new());
+                self.visible_limit = INITIAL_VISIBLE_ROWS;
             }
             "enter" => {
                 let selected = self.model.selected;
@@ -157,7 +225,7 @@ impl ClipboardApplet {
             "delete" if plain && self.model.tab == ClipboardTab::History => {
                 if let Some(&index) = self.model.filtered.get(self.model.selected) {
                     let id = self.model.items[index].id.clone();
-                    self.request(Request::Remove(id), cx);
+                    self.request(Request::RemoveHistory(id), cx);
                 }
             }
             "p" if modifiers.control && self.model.tab == ClipboardTab::History => {
@@ -169,6 +237,7 @@ impl ClipboardApplet {
             "up" | "down" if plain => {
                 self.model
                     .navigate(if event.keystroke.key == "up" { -1 } else { 1 });
+                self.ensure_selection_visible();
                 self.scroll.scroll_to_item(self.model.selected);
             }
             _ => {
@@ -176,6 +245,7 @@ impl ClipboardApplet {
                     return;
                 }
                 self.model.search(self.search.text());
+                self.visible_limit = INITIAL_VISIBLE_ROWS;
                 self.scroll.scroll_to_item(0);
             }
         }
@@ -270,7 +340,7 @@ impl ClipboardApplet {
                                 return;
                             };
                             let id = applet.model.snippets[index].id.clone();
-                            applet.request(Request::Remove(id), cx);
+                            applet.request(Request::RemoveSnippet(id), cx);
                         })),
                     )
                     .into_any_element()
@@ -289,7 +359,11 @@ impl Drop for ClipboardApplet {
 impl Render for ClipboardApplet {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
-        let rows: Vec<AnyElement> = (0..self.model.filtered.len())
+        let auto_paste = cx.global::<AppState>().config.get().clipboard.auto_paste;
+        let total = self.model.filtered.len();
+        let rendered_count = total.min(self.visible_limit);
+        let remaining = total.saturating_sub(rendered_count);
+        let rows: Vec<AnyElement> = (0..rendered_count)
             .map(|position| self.row(position, &theme, cx))
             .collect();
         let empty = if self.loading {
@@ -302,6 +376,11 @@ impl Render for ClipboardApplet {
             "No pinned snippets"
         };
         let history = self.model.tab == ClipboardTab::History;
+        let footer_hint = if auto_paste {
+            "↑↓ select · Enter paste · Tab switch"
+        } else {
+            "↑↓ select · Enter copy · Tab switch"
+        };
 
         panel(&theme)
             .id("clipboard")
@@ -350,7 +429,23 @@ impl Render for ClipboardApplet {
                             .gap(Spacing::XXSmall.rems())
                             .max_h(units(size::APPLET_HEIGHT))
                             .overflow_y_scroll()
-                            .children(rows),
+                            .children(rows)
+                            .when(remaining > 0, |list| {
+                                list.child(
+                                    div().w_full().flex().justify_center().pt(Spacing::XSmall.rems()).child(
+                                        Button::new("clipboard-load-more")
+                                            .label(format!("Show more ({remaining} more)"))
+                                            .variant(ButtonVariant::Ghost)
+                                            .size(ButtonSize::Sm)
+                                            .on_click(cx.listener(|applet, _, _, cx| {
+                                                applet.visible_limit = applet
+                                                    .visible_limit
+                                                    .saturating_add(VISIBLE_ROWS_STEP);
+                                                cx.notify();
+                                            })),
+                                    ),
+                                )
+                            }),
                     )
                 }
             })
@@ -374,7 +469,7 @@ impl Render for ClipboardApplet {
                             .truncate()
                             .text_size(TextSize::XSmall.pixels(theme.font_size))
                             .text_color(theme.text_muted())
-                            .child("↑↓ select · Enter copy · Tab switch"),
+                            .child(footer_hint),
                     )
                     .when(history, |footer| {
                         footer.child(
