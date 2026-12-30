@@ -17,8 +17,14 @@ fn run_with_runtime(run: impl FnOnce()) -> std::io::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let _runtime_context = runtime.enter();
-    run();
+    {
+        let _runtime_context = runtime.enter();
+        run();
+    }
+    // Compositor event listeners run blocking reads on Tokio's blocking pool
+    // that do not return while the compositor stays alive. Plain `Runtime::drop`
+    // waits forever for them, leaving a headless zombie process after `quit`.
+    runtime.shutdown_timeout(std::time::Duration::from_millis(200));
     Ok(())
 }
 

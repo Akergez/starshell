@@ -28,8 +28,11 @@ fn main() -> std::io::Result<()> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
-        let _runtime_context = runtime.enter();
-        run_session();
+        {
+            let _runtime_context = runtime.enter();
+            run_session();
+        }
+        runtime.shutdown_timeout(Duration::from_millis(200));
         return Ok(());
     }
 
@@ -40,8 +43,11 @@ fn main() -> std::io::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let _runtime_context = runtime.enter();
-    runtime.block_on(run_daemon(args));
+    {
+        let _runtime_context = runtime.enter();
+        runtime.block_on(run_daemon(args));
+    }
+    runtime.shutdown_timeout(Duration::from_millis(200));
     Ok(())
 }
 
