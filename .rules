@@ -142,6 +142,20 @@ crates/
   - In modern Hyprland (>= 0.43/0.56), commands issued to `.socket.sock` evaluate as Lua. Dispatching workspaces requires `dispatch hl.dsp.focus({ workspace = id })` and `dispatch hl.dsp.workspace.toggle_special()`, whereas legacy versions use `dispatch workspace id` / `dispatch togglespecialworkspace`. Always issue modern Lua syntax first and fallback on legacy if `error:` is returned.
   - Never wrap `reader.next_line()` on a socket event stream inside a short `tokio::select!` timeout loop. Tokio's `next_line()` is not cancel-safe and drops partially buffered stream bytes when the timeout triggers. Keep the event reader loop clean (`while let Ok(Some(line)) = reader.next_line().await`) and run fallback verification in a separate decoupled polling loop.
 
+## Pull Request Format
+
+Follow `.github/PULL_REQUEST_TEMPLATE.md` so a reviewer can understand a PR in under a minute. Put anything verbose inside folded `<details>` blocks.
+
+- **Title:** `<type>(<scope>): <what changes>` (Conventional Commits). One topic per PR; if stacked, name the base PR/branch.
+- **What:** one or two sentences stating what changed and why. Link related issues (`Fixes #NNN`). Never hide the problem, change, or known regression inside a folded block.
+- **Preview:** for any UI/visual change, attach a **cropped screenshot** focused on the changed fragment (before/after when helpful) rather than a full desktop capture. For non-visual changes, write `no UI change`.
+- **Tested:** name the compositor/setup, checks/tests run, and their results. Docs/comments only: `no runtime change`.
+- **Risk:** `two-way` (plain revert undoes it) or `one-way` (changes config schema, defaults, or persistent state) plus the affected area.
+- **Not yet:** list anything still untested, or `nothing`.
+- **Details / Evidence:** put design notes, edge cases, command outputs, and logs inside `<details><summary>Details</summary>...</details>` and `<details><summary>Evidence</summary>...</details>`.
+- **No AI attribution:** do not add `Assisted-by:`, `Generated with`, model names, or session links in PR titles, bodies, comments, or commit messages.
+- **Privacy:** scrub personal data (Wi-Fi SSIDs, MAC addresses, serial numbers, tokens, private paths) from screenshots and logs before posting.
+
 ## Notes
 
 - Before exploring the repository structure, consult codebase-memory-mcp.

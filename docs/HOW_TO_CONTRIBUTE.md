@@ -87,8 +87,10 @@ cargo run --bin starshell
    docs: update contribution guidelines
    ```
 
-3. **Pull Request Checklist**:
+3. **Pull Request Checklist** (template: `.github/PULL_REQUEST_TEMPLATE.md`, agent rules: `.rules`):
    * [ ] Code adheres to the crate boundaries and modularity rules.
    * [ ] `cargo check --workspace` passes with 0 warnings and 0 errors.
    * [ ] `cargo test --workspace` passes 100%.
-   * [ ] PR description clearly explains what problem is being solved and includes screenshots/recordings for UI changes.
+   * [ ] Visible summary follows the short format (`What`, `Preview`, `Tested`, `Risk`, `Not yet`) with verbose notes/logs folded in `<details>`.
+   * [ ] UI changes include a **cropped screenshot** showing the exact fragment that was added or changed (before/after when helpful).
+   * [ ] No AI attribution and no private data (SSIDs, MACs, serial numbers, tokens) in screenshots, logs, or PR text.
