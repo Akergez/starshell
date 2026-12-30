@@ -38,7 +38,8 @@ pub use supervisor::supervise_daemon;
 pub use app_state::AppState;
 pub use clipboard::{ClipboardItem, ClipboardService, Snippet};
 pub use compositor::{
-    CompositorService, FocusedWindowTarget, KeyboardLayouts, OutputInfo, WorkspaceInfo,
+    CompositorService, FocusedWindowState, FocusedWindowTarget, KeyboardLayouts, OutputInfo,
+    WorkspaceInfo, start_niri_titlebar_enforcer,
 };
 pub use config::{
     AppConfig, BarConfig, BarEdge, BarLayout, BarMode, BarModule, ClipboardConfig,

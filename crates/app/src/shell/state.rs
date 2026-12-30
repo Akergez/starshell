@@ -30,6 +30,10 @@ pub struct Snapshot {
     pub record_seconds: u64,
     pub shelf_count: usize,
     pub keyboard_layout: Option<String>,
+    pub active_window_id: Option<u64>,
+    pub active_window_output: Option<String>,
+    pub active_window_maximized: bool,
+    pub active_window_fullscreen: bool,
 }
 
 impl Snapshot {
@@ -39,6 +43,7 @@ impl Snapshot {
         let now = Local::now();
         let notifications = NotificationStore::global();
         let record = state.record.get_status();
+        let focused_window = state.compositor.focused_window_state();
         Self {
             time: now.format(config.ui.clock_format()).to_string(),
             date: now.format("%a %e %b").to_string(),
@@ -72,6 +77,10 @@ impl Snapshot {
                     .then(|| layouts.current_label().map(str::to_owned))
                     .flatten()
             },
+            active_window_id: focused_window.id,
+            active_window_output: focused_window.output,
+            active_window_maximized: focused_window.maximized,
+            active_window_fullscreen: focused_window.fullscreen,
         }
     }
 
@@ -95,6 +104,7 @@ impl Global for GlobalShellState {}
 
 impl ShellState {
     pub fn init(cx: &mut App) -> Entity<Self> {
+        services::start_niri_titlebar_enforcer(cx.global::<AppState>().config.clone());
         let state = cx.new(|cx| {
             let poll = cx.spawn(async move |this, cx| {
                 loop {
@@ -131,7 +141,15 @@ impl ShellState {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let snapshot = Snapshot::read(cx);
+        let mut snapshot = Snapshot::read(cx);
+        // Focusing the panel itself makes niri report no focused window. Keep
+        // the last real window in the snapshot so the bar buttons stay aimed
+        // at it instead of disappearing or doing nothing.
+        if snapshot.active_window_id.is_none() {
+            snapshot.active_window_id = self.snapshot.active_window_id;
+            snapshot.active_window_output = self.snapshot.active_window_output.clone();
+            snapshot.active_window_maximized = self.snapshot.active_window_maximized;
+        }
         if snapshot != self.snapshot {
             self.snapshot = snapshot;
             cx.notify();

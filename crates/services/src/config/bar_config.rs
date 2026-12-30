@@ -32,10 +32,11 @@ pub enum BarModule {
     Audio,
     Displays,
     ControlCenter,
+    WindowControls,
 }
 
 impl BarModule {
-    pub const ALL: [BarModule; 14] = [
+    pub const ALL: [BarModule; 15] = [
         Self::Launcher,
         Self::Workspaces,
         Self::Media,
@@ -50,6 +51,7 @@ impl BarModule {
         Self::Audio,
         Self::Displays,
         Self::ControlCenter,
+        Self::WindowControls,
     ];
 
     pub fn key(self) -> &'static str {
@@ -68,6 +70,7 @@ impl BarModule {
             Self::Audio => "audio",
             Self::Displays => "displays",
             Self::ControlCenter => "control-center",
+            Self::WindowControls => "window-controls",
         }
     }
 
@@ -135,6 +138,7 @@ pub struct BarConfig {
     pub autohide: bool,
     pub autohide_delay_ms: u64,
     pub outputs: Vec<String>,
+    pub hide_maximized_titlebars: bool,
     pub layout: BarLayout,
 }
 
@@ -147,6 +151,7 @@ impl Default for BarConfig {
             autohide: false,
             autohide_delay_ms: 500,
             outputs: Vec::new(),
+            hide_maximized_titlebars: false,
             layout: BarLayout::default(),
         }
     }
