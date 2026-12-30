@@ -8,8 +8,8 @@ use gpui::{
     prelude::FluentBuilder, svg,
 };
 use services::{
-    AppState, BarLayout, BarMode, BarModule, PopEvent, PopLauncher, PopRequest, PopResponse,
-    SearchResult, description_line, tray::dbus_menu::DBusMenuItem,
+    AppConfig, AppState, BarLayout, BarMode, BarModule, IconSource, PopEvent, PopLauncher,
+    PopRequest, PopResponse, SearchResult, description_line, tray::dbus_menu::DBusMenuItem,
 };
 use ui::components::{Input, InputState, ListRow, caption, card, divider, panel, section_label};
 use ui::theme::Theme;
@@ -414,12 +414,32 @@ impl Render for UnifiedLauncher {
     }
 }
 
+fn is_open_window(result: &SearchResult) -> bool {
+    matches!(
+        result.category_icon,
+        Some(IconSource::Name(ref name)) if name == "window"
+    )
+}
+
+fn order_results(results: &[SearchResult], open_windows_first: bool) -> Vec<SearchResult> {
+    if !open_windows_first {
+        return results.to_vec();
+    }
+    let (windows, others): (Vec<_>, Vec<_>) = results.iter().cloned().partition(is_open_window);
+    let mut ordered = Vec::with_capacity(results.len());
+    ordered.extend(windows);
+    ordered.extend(others);
+    ordered
+}
+
 pub struct SearchView {
     query: InputState,
+    raw_results: Vec<SearchResult>,
     results: Vec<SearchResult>,
     icons: Vec<Option<PathBuf>>,
     selected: usize,
     error: Option<String>,
+    open_windows_first: bool,
     scroll: ScrollHandle,
     focus: FocusHandle,
     backend: PopLauncher,
@@ -449,10 +469,12 @@ impl SearchView {
                 .with_placeholder("Search apps, windows and files")
                 .with_focused(true)
                 .with_max_len(160),
+            raw_results: Vec::new(),
             results: Vec::new(),
             icons: Vec::new(),
             selected: 0,
             error: None,
+            open_windows_first: AppConfig::load().launcher.open_windows_first,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             backend,
@@ -472,30 +494,15 @@ impl SearchView {
         match event {
             PopEvent::Unavailable(error) => self.error = Some(error),
             PopEvent::Reloaded => {
+                self.raw_results.clear();
                 self.results.clear();
                 self.icons.clear();
                 self.selected = 0;
                 self.search();
             }
             PopEvent::Response(PopResponse::Update(results)) => {
-                self.icons = results
-                    .iter()
-                    .map(|result| {
-                        result
-                            .icon
-                            .as_ref()
-                            .and_then(|icon| icon.resolve())
-                            .or_else(|| {
-                                result
-                                    .category_icon
-                                    .as_ref()
-                                    .and_then(|icon| icon.resolve())
-                            })
-                    })
-                    .collect();
-                self.results = results;
-                self.selected = 0;
-                self.error = None;
+                self.raw_results = results;
+                self.apply_results();
             }
             PopEvent::Response(PopResponse::Fill(text)) => {
                 self.query.set_text(text);
@@ -510,6 +517,37 @@ impl SearchView {
                 Shell::close(cx);
             }
         }
+        cx.notify();
+    }
+
+    fn apply_results(&mut self) {
+        let ordered = order_results(&self.raw_results, self.open_windows_first);
+        self.icons = ordered
+            .iter()
+            .map(|result| {
+                result
+                    .icon
+                    .as_ref()
+                    .and_then(|icon| icon.resolve())
+                    .or_else(|| {
+                        result
+                            .category_icon
+                            .as_ref()
+                            .and_then(|icon| icon.resolve())
+                    })
+            })
+            .collect();
+        self.results = ordered;
+        self.selected = 0;
+        self.error = None;
+    }
+
+    fn toggle_open_windows_first(&mut self, cx: &mut Context<Self>) {
+        self.open_windows_first = !self.open_windows_first;
+        let mut cfg = AppConfig::load();
+        cfg.launcher.open_windows_first = self.open_windows_first;
+        let _ = AppConfig::save(&cfg);
+        self.apply_results();
         cx.notify();
     }
 
@@ -715,6 +753,40 @@ impl Render for SearchView {
                     )
                 }
             })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .pt(Spacing::XSmall.rems())
+                    .child(
+                        div()
+                            .id("launcher-windows-first-toggle")
+                            .flex()
+                            .items_center()
+                            .gap(Spacing::XSmall.rems())
+                            .px(Spacing::Medium.rems())
+                            .py(Spacing::XXSmall.rems())
+                            .rounded(Radius::Medium.rems())
+                            .cursor_pointer()
+                            .text_size(TextSize::Small.pixels(theme.font_size))
+                            .bg(if self.open_windows_first {
+                                theme.secondary_container()
+                            } else {
+                                theme.surface_container_high()
+                            })
+                            .text_color(if self.open_windows_first {
+                                theme.on_secondary_container()
+                            } else {
+                                theme.text_muted()
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.toggle_open_windows_first(cx);
+                            }))
+                            .child("Windows first"),
+                    ),
+            )
     }
 }
 
@@ -1051,5 +1123,42 @@ impl Render for TrayLauncherApplet {
                             }),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(id: u32, name: &str, category_icon: Option<&str>) -> SearchResult {
+        SearchResult {
+            id,
+            name: name.to_string(),
+            description: String::new(),
+            icon: None,
+            category_icon: category_icon.map(|s| IconSource::Name(s.to_string())),
+        }
+    }
+
+    #[test]
+    fn open_windows_first_moves_window_entries_to_front_preserving_order() {
+        let input = vec![
+            result(0, "Telegram", Some("new-window-symbolic")),
+            result(1, "Telegram (7050)", Some("window")),
+            result(2, "Antigravity", Some("new-window-symbolic")),
+            result(3, "Antigravity Window", Some("window")),
+        ];
+
+        let unchanged = order_results(&input, false);
+        assert_eq!(
+            unchanged.iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3]
+        );
+
+        let reordered = order_results(&input, true);
+        assert_eq!(
+            reordered.iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![1, 3, 0, 2]
+        );
     }
 }

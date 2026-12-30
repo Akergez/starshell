@@ -1,5 +1,6 @@
 pub mod bar_config;
 pub mod defaults;
+pub mod launcher_config;
 pub mod lock_screen_config;
 pub mod mpris_config;
 pub mod record_config;
@@ -7,6 +8,7 @@ pub mod ui_config;
 
 pub use bar_config::{BarConfig, BarEdge, BarLayout, BarMode, BarModule};
 pub use defaults::Defaults;
+pub use launcher_config::LauncherConfig;
 pub use lock_screen_config::{LockScreenConfig, LockscreenConfig};
 pub use mpris_config::MprisConfig;
 pub use record_config::RecordConfig;
@@ -40,6 +42,9 @@ pub struct AppConfig {
 
     #[serde(default)]
     pub bar: BarConfig,
+
+    #[serde(default)]
+    pub launcher: LauncherConfig,
 }
 
 impl AppConfig {
