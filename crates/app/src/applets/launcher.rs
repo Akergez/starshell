@@ -381,15 +381,12 @@ impl Render for UnifiedLauncher {
         let min_h = ui::tokens::units_to_pixels(size::PANEL_MIN_HEIGHT, theme.font_size);
         let body_max_h = (viewport_h - top_offset - bar_and_gaps).max(min_h);
 
-        div()
+        panel(theme)
             .id("unified-launcher")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::capture_navigation))
             .on_key_down(cx.listener(Self::handle_key_down))
             .w_full()
-            .flex()
-            .flex_col()
-            .items_center()
             .gap(Spacing::Medium.rems())
             .child(
                 div()
@@ -399,7 +396,7 @@ impl Render for UnifiedLauncher {
                     .overflow_x_scroll()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .justify_center()
                     .gap(Spacing::XSmall.rems())
                     .children(pills),
             )
