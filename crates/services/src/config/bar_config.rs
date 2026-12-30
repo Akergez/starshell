@@ -134,6 +134,7 @@ pub struct BarConfig {
     pub edge: BarEdge,
     pub autohide: bool,
     pub autohide_delay_ms: u64,
+    pub outputs: Vec<String>,
     pub layout: BarLayout,
 }
 
@@ -145,6 +146,7 @@ impl Default for BarConfig {
             edge: BarEdge::Top,
             autohide: false,
             autohide_delay_ms: 500,
+            outputs: Vec::new(),
             layout: BarLayout::default(),
         }
     }
@@ -157,6 +159,33 @@ impl BarConfig {
     pub fn clamped_height(&self) -> f32 {
         self.height
             .clamp(Self::HEIGHT_RANGE.0, Self::HEIGHT_RANGE.1)
+    }
+
+    pub fn output_key_matches(output_name: &str, key: &str) -> bool {
+        let name = output_name.trim();
+        !name.is_empty()
+            && (key == name
+                || key
+                    == uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_DNS, name.as_bytes()).to_string())
+    }
+
+    pub fn allows_output_key(&self, key: &str) -> bool {
+        let mut has_filter = false;
+        for raw in &self.outputs {
+            let name = raw.trim();
+            if name.is_empty() {
+                continue;
+            }
+            has_filter = true;
+            if Self::output_key_matches(name, key) {
+                return true;
+            }
+        }
+        !has_filter
+    }
+
+    pub fn has_output_filter(&self) -> bool {
+        self.outputs.iter().any(|raw| !raw.trim().is_empty())
     }
 }
 
@@ -198,5 +227,26 @@ mod tests {
             .clamped_height(),
             48.0
         );
+    }
+
+    #[test]
+    fn bar_outputs_filter_matches_output_name_uuid_or_raw_key() {
+        let mut config = BarConfig::default();
+        let edp_uuid = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_DNS, b"eDP-1").to_string();
+        let dp_uuid = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_DNS, b"DP-1").to_string();
+
+        assert!(!config.has_output_filter());
+        assert!(config.allows_output_key(&edp_uuid));
+        assert!(config.allows_output_key(&dp_uuid));
+
+        config.outputs = vec![" eDP-1 ".to_string()];
+        assert!(config.has_output_filter());
+        assert!(config.allows_output_key(&edp_uuid));
+        assert!(!config.allows_output_key(&dp_uuid));
+        assert!(config.allows_output_key("eDP-1"));
+
+        config.outputs = vec!["   ".to_string()];
+        assert!(!config.has_output_filter());
+        assert!(config.allows_output_key(&dp_uuid));
     }
 }

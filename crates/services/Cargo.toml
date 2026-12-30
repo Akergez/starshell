@@ -41,3 +41,4 @@ toml = { workspace = true }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 pam-sys = "0.5.6"
+uuid = { version = "1", features = ["v5"] }

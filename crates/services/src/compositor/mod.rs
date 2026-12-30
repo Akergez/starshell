@@ -32,6 +32,34 @@ impl Default for WorkspaceInfo {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputInfo {
+    pub name: String,
+    pub make: String,
+    pub model: String,
+    pub resolution: Option<String>,
+}
+
+impl OutputInfo {
+    pub fn description(&self) -> String {
+        let model = self.model.trim();
+        let make = self.make.trim();
+        let label = if !model.is_empty() && !model.eq_ignore_ascii_case("unknown") {
+            model.to_string()
+        } else if !make.is_empty() && !make.eq_ignore_ascii_case("unknown") {
+            make.to_string()
+        } else {
+            String::new()
+        };
+        match (label.is_empty(), &self.resolution) {
+            (false, Some(res)) => format!("{label} · {res}"),
+            (false, None) => label,
+            (true, Some(res)) => res.clone(),
+            (true, None) => "Connected display".to_string(),
+        }
+    }
+}
+
 pub trait Compositor: Send + Sync {
     fn get_refresh_rate(&self) -> f64;
     fn get_workspace(&self) -> Option<WorkspaceInfo>;
@@ -45,6 +73,9 @@ pub trait Compositor: Send + Sync {
         vec![]
     }
     fn focus_output(&self, _output: &str) {}
+    fn get_outputs(&self) -> Vec<OutputInfo> {
+        vec![]
+    }
     fn switch_workspace(&self, _id: i64) {}
     fn focus_notification_target(&self, _target: &crate::NotificationTarget) -> bool {
         false
@@ -227,6 +258,10 @@ impl CompositorService {
 
     pub fn get_workspace(&self) -> WorkspaceInfo {
         (**self.current_workspace.load()).clone()
+    }
+
+    pub fn get_outputs(&self) -> Vec<OutputInfo> {
+        self.compositor.get_outputs()
     }
 
     pub fn on_change_workspace(&self) -> broadcast::Receiver<WorkspaceInfo> {

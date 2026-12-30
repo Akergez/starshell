@@ -304,15 +304,30 @@ impl Shell {
 
     fn sync_bars(cx: &mut App) {
         let targets = services::display_targets(cx);
+        let bar_config = cx.global::<AppState>().config.get().bar.clone();
+        let bar_targets: Vec<_> = if bar_config.mode == BarMode::Bar {
+            targets
+                .iter()
+                .filter(|target| match target.key() {
+                    DisplayKey::Output(key) => bar_config.allows_output_key(key),
+                    DisplayKey::Anonymous(_) => !bar_config.has_output_filter(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let now = Instant::now();
         cx.global_mut::<Shell>().display_failures.retain(&targets);
         let bars = std::mem::take(&mut cx.global_mut::<Shell>().bars);
         let mut alive = Vec::new();
         for cover in bars {
-            let target = targets.iter().find(|target| target.key() == &cover.key);
+            let target = bar_targets
+                .iter()
+                .copied()
+                .find(|target| target.key() == &cover.key);
             let handle_alive = cover.handle.read(cx).is_ok();
             if !handle_alive || target.is_none() {
-                if let Some(target) = target {
+                if !handle_alive && let Some(target) = target {
                     cx.global_mut::<Shell>().display_failures.record_failure(
                         target.key(),
                         cover.display,
@@ -390,18 +405,7 @@ impl Shell {
             }
         }
 
-        let bar_enabled = cx.global::<AppState>().config.get().bar.mode == BarMode::Bar;
-        if !bar_enabled {
-            for cover in alive {
-                let _ = cover
-                    .handle
-                    .update(cx, |_, window, _| window.remove_window());
-            }
-            cx.global_mut::<Shell>().bars = Vec::new();
-            return;
-        }
-
-        for target in &targets {
+        for target in bar_targets {
             if alive.iter().any(|cover| cover.key == *target.key()) {
                 continue;
             }
