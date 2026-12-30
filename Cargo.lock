@@ -7447,6 +7447,7 @@ dependencies = [
  "uuid",
  "wayland-client",
  "wayland-protocols",
+ "wayland-scanner",
  "zbus",
 ]
 

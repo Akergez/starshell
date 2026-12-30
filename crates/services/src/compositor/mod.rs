@@ -11,6 +11,12 @@ use tokio::sync::{Notify, broadcast};
 
 pub use keyboard::KeyboardLayouts;
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FocusedWindowTarget {
+    pub id: Option<u64>,
+    pub app_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceInfo {
     pub id: i64,
@@ -287,6 +293,48 @@ impl CompositorService {
     pub fn focus_output(&self, output: &str) {
         self.compositor.focus_output(output);
         self.focused_output.store(Arc::new(Some(output.to_owned())));
+    }
+
+    pub fn is_niri(&self) -> bool {
+        self.backend == CompositorBackend::Niri
+    }
+
+    pub fn focused_window_target(&self) -> Option<FocusedWindowTarget> {
+        if self.backend != CompositorBackend::Niri {
+            return None;
+        }
+        std::panic::catch_unwind(|| {
+            let mut socket = niri_ipc::socket::Socket::connect().ok()?;
+            let Ok(Ok(niri_ipc::Response::FocusedWindow(Some(window)))) =
+                socket.send(niri_ipc::Request::FocusedWindow)
+            else {
+                return None;
+            };
+            Some(FocusedWindowTarget {
+                id: Some(window.id),
+                app_id: window.app_id,
+            })
+        })
+        .ok()
+        .flatten()
+    }
+
+    pub fn focus_window(&self, id: u64) -> bool {
+        if self.backend != CompositorBackend::Niri {
+            return false;
+        }
+        std::panic::catch_unwind(|| {
+            let Ok(mut socket) = niri_ipc::socket::Socket::connect() else {
+                return false;
+            };
+            matches!(
+                socket.send(niri_ipc::Request::Action(
+                    niri_ipc::Action::FocusWindow { id }
+                )),
+                Ok(Ok(niri_ipc::Response::Handled))
+            )
+        })
+        .unwrap_or(false)
     }
 
     async fn refresh_workspace_list(&self) {

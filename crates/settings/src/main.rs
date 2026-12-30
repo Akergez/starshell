@@ -14,7 +14,8 @@ use gpui_kit::{
     SharedString, Subscription, Task, Window, WindowBounds, WindowOptions, div, img, px, size,
 };
 use services::{
-    AppConfig, BarEdge, BarMode, CompositorService, ConfigService, IpcCommand, OutputInfo,
+    AppConfig, BarEdge, BarMode, ClipboardPosition, CompositorService, ConfigService, IpcCommand,
+    OutputInfo,
     wallpaper::WallpaperService,
 };
 
@@ -33,6 +34,7 @@ enum SettingsRoute {
     Wallpapers,
     Bar,
     Apps,
+    Clipboard,
     Media,
     LockScreen,
     Record,
@@ -47,6 +49,7 @@ impl SettingsRoute {
             Self::Wallpapers => "wallpapers",
             Self::Bar => "bar",
             Self::Apps => "apps",
+            Self::Clipboard => "clipboard",
             Self::Media => "media",
             Self::LockScreen => "lockscreen",
             Self::Record => "record",
@@ -58,6 +61,7 @@ impl SettingsRoute {
             "wallpapers" => Self::Wallpapers,
             "bar" => Self::Bar,
             "apps" => Self::Apps,
+            "clipboard" => Self::Clipboard,
             "media" => Self::Media,
             "lockscreen" => Self::LockScreen,
             "record" => Self::Record,
@@ -732,6 +736,65 @@ impl SettingsApp {
             .into_any_element()
     }
 
+    fn render_clipboard(&self, cfg: &AppConfig, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity();
+        let position_key = match cfg.clipboard.position {
+            ClipboardPosition::Top => "top",
+            ClipboardPosition::Center => "center",
+        };
+        let content = v_flex()
+            .gap_4()
+            .p_4()
+            .child(SectionHeader::new("Behavior"))
+            .child(
+                Setting::new("Auto-paste on select")
+                    .detail("Paste the selected item directly at the cursor (like Windows Win+V); disable to only copy it to the clipboard")
+                    .control(
+                        Toggle::new("clipboard-auto-paste", "", cfg.clipboard.auto_paste)
+                            .immediate(true)
+                            .on_change({
+                                let this = this.clone();
+                                move |on, _, cx| {
+                                    this.update(cx, |app, cx| {
+                                        app.update_config(cx, |cfg| {
+                                            cfg.clipboard.auto_paste = on;
+                                        });
+                                    });
+                                }
+                            }),
+                    ),
+            )
+            .child(SectionHeader::new("Placement"))
+            .child(
+                Setting::new("Popup position")
+                    .detail("Open clipboard history near the top edge or centered on screen")
+                    .control(
+                        Segments::new("clipboard-position", position_key)
+                            .fill(false)
+                            .segment("top", "Top")
+                            .segment("center", "Center")
+                            .on_change(move |key, _, cx| {
+                                let position = if key.as_ref() == "center" {
+                                    ClipboardPosition::Center
+                                } else {
+                                    ClipboardPosition::Top
+                                };
+                                this.update(cx, |app, cx| {
+                                    app.update_config(cx, |cfg| {
+                                        cfg.clipboard.position = position;
+                                    });
+                                });
+                            }),
+                    ),
+            );
+
+        Screen::new("clipboard", "Clipboard")
+            .subtitle("Paste behavior and clipboard popup placement")
+            .root(true)
+            .content(content)
+            .into_any_element()
+    }
+
     fn render_media(&self, cfg: &AppConfig, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity();
         let content = v_flex()
@@ -962,6 +1025,7 @@ impl SettingsApp {
             SettingsRoute::Wallpapers => self.render_wallpapers(cx),
             SettingsRoute::Bar => self.render_bar(&cfg, cx),
             SettingsRoute::Apps => self.render_apps(&cfg, cx),
+            SettingsRoute::Clipboard => self.render_clipboard(&cfg, cx),
             SettingsRoute::Media => self.render_media(&cfg, cx),
             SettingsRoute::LockScreen => self.render_lockscreen(&cfg, cx),
             SettingsRoute::Record => self.render_record(&cfg, cx),
@@ -989,6 +1053,11 @@ impl Render for SettingsApp {
             ))
             .destination(Destination::new("bar", "Bar", Lucide::PanelTop))
             .destination(Destination::new("apps", "Applications", Lucide::AppWindow))
+            .destination(Destination::new(
+                "clipboard",
+                "Clipboard",
+                Lucide::ClipboardList,
+            ))
             .destination(Destination::new("media", "Media", Lucide::Music))
             .destination(Destination::new("lockscreen", "Lock Screen", Lucide::Lock))
             .destination(Destination::new("record", "Recording", Lucide::Video))

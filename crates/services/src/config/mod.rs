@@ -1,4 +1,5 @@
 pub mod bar_config;
+pub mod clipboard_config;
 pub mod defaults;
 pub mod launcher_config;
 pub mod lock_screen_config;
@@ -7,6 +8,7 @@ pub mod record_config;
 pub mod ui_config;
 
 pub use bar_config::{BarConfig, BarEdge, BarLayout, BarMode, BarModule};
+pub use clipboard_config::{ClipboardConfig, ClipboardPosition};
 pub use defaults::Defaults;
 pub use launcher_config::LauncherConfig;
 pub use lock_screen_config::{LockScreenConfig, LockscreenConfig};
@@ -45,6 +47,9 @@ pub struct AppConfig {
 
     #[serde(default)]
     pub launcher: LauncherConfig,
+
+    #[serde(default)]
+    pub clipboard: ClipboardConfig,
 }
 
 impl AppConfig {

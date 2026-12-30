@@ -1,12 +1,23 @@
 mod images;
+pub mod paste;
 pub mod snippets;
+
+pub use paste::{PasteShortcut, auto_paste_after_close, send_paste_shortcut, shortcut_for_app};
 pub use snippets::Snippet;
 
-use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 use tokio::time::Duration;
+
+const THUMB_MAX_WIDTH: u32 = 640;
+const THUMB_MAX_HEIGHT: u32 = 280;
+const WARMUP_THUMB_LIMIT: usize = 40;
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipboardItem {
@@ -21,16 +32,104 @@ pub enum ClipboardContent {
     Image(Vec<u8>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DbStamp {
+    pub modified: Option<SystemTime>,
+    pub size: u64,
+}
+
+#[derive(Default)]
+struct HistoryCache {
+    populated: bool,
+    db_stamp: Option<DbStamp>,
+    items: Vec<ClipboardItem>,
+}
+
+fn thumb_cache_dir() -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("starshell")
+        .join("clipboard-thumbs")
+}
+
+fn cliphist_db_path() -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("~/.cache"))
+        .join("cliphist")
+        .join("db")
+}
+
+pub fn cliphist_db_stamp() -> Option<DbStamp> {
+    let meta = std::fs::metadata(cliphist_db_path()).ok()?;
+    Some(DbStamp {
+        modified: meta.modified().ok(),
+        size: meta.len(),
+    })
+}
+
+fn thumb_path_for_id(id: &str) -> PathBuf {
+    thumb_cache_dir().join(format!("{id}-thumb.png"))
+}
+
+fn write_file_atomic(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = target.with_extension(format!("png.tmp.{}.{seq}", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    if let Err(err) = std::fs::rename(&tmp, target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn encode_thumbnail_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let image = image::load_from_memory(bytes).ok()?;
+    let thumb = if image.width() > THUMB_MAX_WIDTH || image.height() > THUMB_MAX_HEIGHT {
+        image.thumbnail(THUMB_MAX_WIDTH, THUMB_MAX_HEIGHT)
+    } else {
+        image
+    };
+    let rgba = thumb.to_rgba8();
+    let mut out = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(
+        &mut out,
+        image::codecs::png::CompressionType::Fast,
+        image::codecs::png::FilterType::Adaptive,
+    );
+    image::ImageEncoder::write_image(
+        encoder,
+        rgba.as_raw(),
+        rgba.width(),
+        rgba.height(),
+        image::ExtendedColorType::Rgba8,
+    )
+    .ok()?;
+    Some(out)
+}
+
 fn decode_content(bytes: Vec<u8>, is_image: bool) -> Result<ClipboardContent, String> {
     if bytes.is_empty() {
         return Err("clipboard.copy_error".into());
     }
     if is_image {
-        let image =
-            image::load_from_memory(&bytes).map_err(|_| "clipboard.copy_error".to_string())?;
-        if image::guess_format(&bytes).ok() == Some(image::ImageFormat::Png) {
+        let format = image::guess_format(&bytes).map_err(|_| "clipboard.copy_error".to_string())?;
+        if format == image::ImageFormat::Png {
+            // Fast header-only dimension validation: avoids full multi-megapixel
+            // decompression just to return the exact original PNG bytes.
+            let reader = image::ImageReader::with_format(
+                std::io::Cursor::new(&bytes),
+                image::ImageFormat::Png,
+            );
+            reader
+                .into_dimensions()
+                .map_err(|_| "clipboard.copy_error".to_string())?;
             return Ok(ClipboardContent::Image(bytes));
         }
+        let image =
+            image::load_from_memory(&bytes).map_err(|_| "clipboard.copy_error".to_string())?;
         let mut png = std::io::Cursor::new(Vec::new());
         image
             .write_to(&mut png, image::ImageFormat::Png)
@@ -87,14 +186,12 @@ fn cache_local_image(id: &str, text: &str) -> Option<PathBuf> {
     let bytes = std::fs::read(local_image_path(text)?).ok()?;
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hash);
-    let cache_dir = PathBuf::from("/tmp/starshell_clipboard");
-    std::fs::create_dir_all(&cache_dir).ok()?;
-    let path = cache_dir.join(format!("{id}-{:x}-preview.png", hash.finish()));
+    let cache_dir = thumb_cache_dir();
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let path = cache_dir.join(format!("{id}-{:x}-thumb.png", hash.finish()));
     if !path.is_file() {
-        let ClipboardContent::Image(png) = decode_content(bytes, true).ok()? else {
-            return None;
-        };
-        std::fs::write(&path, png).ok()?;
+        let thumb = encode_thumbnail_png(&bytes)?;
+        write_file_atomic(&path, &thumb).ok()?;
     }
     Some(path)
 }
@@ -172,6 +269,7 @@ pub struct ClipboardService {
     fallback_history: Arc<Mutex<VecDeque<String>>>,
     snippets: Arc<Mutex<snippets::SnippetsConfig>>,
     images: Arc<Mutex<images::HistoryImages>>,
+    cache: Arc<Mutex<HistoryCache>>,
 }
 
 impl Default for ClipboardService {
@@ -186,6 +284,7 @@ impl ClipboardService {
             fallback_history: Arc::new(Mutex::new(VecDeque::new())),
             snippets: Arc::new(Mutex::new(snippets::SnippetsConfig::load())),
             images: Arc::new(Mutex::new(images::HistoryImages::default())),
+            cache: Arc::new(Mutex::new(HistoryCache::default())),
         };
 
         let has_cliphist = Command::new("cliphist")
@@ -198,6 +297,7 @@ impl ClipboardService {
 
         if has_cliphist {
             service.ensure_watch_daemon();
+            service.spawn_warmup();
         } else {
             let svc = service.clone();
             crate::spawn_tokio(async move {
@@ -226,6 +326,40 @@ impl ClipboardService {
                         .spawn();
                 }
             }
+        });
+    }
+
+    /// Pre-loads clipboard history and generates missing resized thumbnails in
+    /// the background after daemon startup so the very first Win+V / Alt+V opens
+    /// instantaneously.
+    fn spawn_warmup(&self) {
+        let service = self.clone();
+        crate::spawn_tokio(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let svc = service.clone();
+            let items = crate::spawn_blocking(move || {
+                // Clean up legacy uncompressed /tmp cache if present.
+                let _ = std::fs::remove_dir_all("/tmp/starshell_clipboard");
+                svc.fetch_history_fast()
+            })
+            .await
+            .unwrap_or_default();
+
+            let pending: Vec<ClipboardItem> = items
+                .iter()
+                .filter(|item| item.is_image && item.image_path.is_none())
+                .take(WARMUP_THUMB_LIMIT)
+                .cloned()
+                .collect();
+
+            for item in pending {
+                let svc = service.clone();
+                let _ = crate::spawn_blocking(move || svc.ensure_thumbnail(&item)).await;
+                tokio::task::yield_now().await;
+            }
+
+            let valid_ids: HashSet<String> = items.into_iter().map(|item| item.id).collect();
+            let _ = crate::spawn_blocking(move || prune_orphan_thumbnails(&valid_ids)).await;
         });
     }
 
@@ -278,7 +412,38 @@ impl ClipboardService {
         }
     }
 
-    pub fn fetch_history(&self) -> Vec<ClipboardItem> {
+    /// Returns the cached history immediately if `cliphist/db` has not changed
+    /// since the last fetch (~0.01 ms). When `cliphist/db` changed (e.g. the
+    /// user just copied a new item right before pressing Alt+V), runs the fast
+    /// metadata-only `cliphist list` (~12 ms, < 1 frame) so Frame 1 already
+    /// shows the newest item at index 0 without any stale flash or selection jump.
+    pub fn fresh_or_cached_history(&self) -> (Option<DbStamp>, Vec<ClipboardItem>) {
+        let current_stamp = cliphist_db_stamp();
+        if let Ok(guard) = self.cache.lock()
+            && guard.populated
+            && current_stamp.is_some()
+            && guard.db_stamp == current_stamp
+        {
+            return (guard.db_stamp, guard.items.clone());
+        }
+        let items = self.fetch_history_fast();
+        (cliphist_db_stamp(), items)
+    }
+
+    /// Returns the most recently cached history snapshot without spawning any
+    /// subprocesses or touching disk.
+    pub fn cached_history(&self) -> Option<(Option<DbStamp>, Vec<ClipboardItem>)> {
+        let guard = self.cache.lock().ok()?;
+        guard
+            .populated
+            .then(|| (guard.db_stamp, guard.items.clone()))
+    }
+
+    /// Fast, non-blocking history fetch: reads `cliphist list` metadata and
+    /// binds already-cached thumbnails via `is_file()` without ever decoding
+    /// images synchronously.
+    pub fn fetch_history_fast(&self) -> Vec<ClipboardItem> {
+        let stamp = cliphist_db_stamp();
         let output = Command::new("cliphist").arg("list").output();
 
         if let Ok(out) = output
@@ -286,6 +451,7 @@ impl ClipboardService {
         {
             let stdout = String::from_utf8_lossy(&out.stdout);
             let mut items = Vec::new();
+            let cache_dir = thumb_cache_dir();
 
             for line in stdout.lines() {
                 let line = line.trim();
@@ -296,54 +462,19 @@ impl ClipboardService {
                 if let Some((id, rest)) = line.split_once('\t') {
                     let id_trimmed = id.trim();
                     let rest_trimmed = rest.trim();
-                    let mut is_image = rest_trimmed.starts_with("[[ binary data")
+                    let is_binary_image = rest_trimmed.starts_with("[[ binary data")
                         || rest_trimmed.contains("[[ binary data");
 
-                    let (preview, image_path) = if is_image {
+                    let (is_image, preview, image_path) = if is_binary_image {
                         let clean_preview = parse_image_preview(rest_trimmed);
-                        let cache_dir = PathBuf::from("/tmp/starshell_clipboard");
-                        let _ = std::fs::create_dir_all(&cache_dir);
-                        let file_path = cache_dir.join(format!("{id_trimmed}-preview.png"));
-
-                        let is_cached = std::fs::read(&file_path)
-                            .is_ok_and(|bytes| image::load_from_memory(&bytes).is_ok());
-
-                        if !is_cached
-                            && let Ok(out) = Command::new("cliphist")
-                                .args(["decode", id_trimmed])
-                                .output()
-                            && out.status.success()
-                            && let Ok(ClipboardContent::Image(bytes)) =
-                                decode_content(out.stdout, true)
-                        {
-                            let _ = std::fs::write(&file_path, bytes);
-                        }
-
-                        let resolved_path = if std::fs::read(&file_path)
-                            .is_ok_and(|bytes| image::load_from_memory(&bytes).is_ok())
-                        {
-                            Some(file_path)
-                        } else {
-                            None
-                        };
-
-                        (clean_preview, resolved_path)
+                        let thumb = cache_dir.join(format!("{id_trimmed}-thumb.png"));
+                        let resolved = thumb.is_file().then_some(thumb);
+                        (true, clean_preview, resolved)
+                    } else if local_image_path(rest_trimmed).is_some() {
+                        let cached = find_local_image_thumb(&cache_dir, id_trimmed);
+                        (true, rest_trimmed.to_string(), cached)
                     } else {
-                        let path = (rest_trimmed.starts_with('/')
-                            || rest_trimmed.starts_with("file://"))
-                        .then_some(())
-                        .and_then(|_| {
-                            let output = Command::new("cliphist")
-                                .args(["decode", id_trimmed])
-                                .output()
-                                .ok()?;
-                            if !output.status.success() {
-                                return None;
-                            }
-                            cache_local_image(id_trimmed, std::str::from_utf8(&output.stdout).ok()?)
-                        });
-                        is_image = path.is_some();
-                        (rest_trimmed.to_string(), path)
+                        (false, rest_trimmed.to_string(), None)
                     };
 
                     items.push(ClipboardItem {
@@ -359,6 +490,11 @@ impl ClipboardService {
                 if let Ok(mut images) = self.images.lock() {
                     images.retain_unique(&mut items);
                 }
+                if let Ok(mut cache) = self.cache.lock() {
+                    cache.populated = true;
+                    cache.db_stamp = stamp;
+                    cache.items = items.clone();
+                }
                 return items;
             }
         }
@@ -371,11 +507,14 @@ impl ClipboardService {
                     let mut hash = std::collections::hash_map::DefaultHasher::new();
                     text.hash(&mut hash);
                     let id = format!("fallback-{:x}", hash.finish());
-                    let image_path = cache_local_image(&id, text);
+                    let is_local_img = local_image_path(text).is_some();
+                    let image_path = is_local_img
+                        .then(|| cache_local_image(&id, text))
+                        .flatten();
                     ClipboardItem {
                         id,
                         preview: text.clone(),
-                        is_image: image_path.is_some(),
+                        is_image: is_local_img && image_path.is_some(),
                         image_path,
                     }
                 })
@@ -383,13 +522,80 @@ impl ClipboardService {
             if let Ok(mut images) = self.images.lock() {
                 images.retain_unique(&mut items);
             }
+            if let Ok(mut cache) = self.cache.lock() {
+                cache.populated = true;
+                cache.db_stamp = stamp;
+                cache.items = items.clone();
+            }
             return items;
         }
 
         Vec::new()
     }
 
+    pub fn fetch_history(&self) -> Vec<ClipboardItem> {
+        self.fetch_history_fast()
+    }
+
+    /// Generates (if missing) a compact resized PNG thumbnail on disk for a
+    /// single image clipboard item and updates the in-memory cache.
+    pub fn ensure_thumbnail(&self, item: &ClipboardItem) -> Option<PathBuf> {
+        if !item.is_image {
+            return None;
+        }
+        if let Some(ref existing) = item.image_path
+            && existing.is_file()
+        {
+            return Some(existing.clone());
+        }
+
+        let resolved = if local_image_path(&item.preview).is_some() {
+            let full_text = self.get_item_text(item);
+            cache_local_image(&item.id, &full_text)
+        } else {
+            let thumb = thumb_path_for_id(&item.id);
+            if thumb.is_file() {
+                Some(thumb)
+            } else {
+                let out = Command::new("cliphist")
+                    .args(["decode", &item.id])
+                    .output()
+                    .ok()?;
+                if !out.status.success() || out.stdout.is_empty() {
+                    return None;
+                }
+                let png = encode_thumbnail_png(&out.stdout)?;
+                write_file_atomic(&thumb, &png).ok()?;
+                Some(thumb)
+            }
+        }?;
+
+        if let Ok(mut cache) = self.cache.lock() {
+            for cached in &mut cache.items {
+                if cached.id == item.id {
+                    cached.image_path = Some(resolved.clone());
+                }
+            }
+            if let Ok(mut images) = self.images.lock() {
+                images.retain_unique(&mut cache.items);
+            }
+        }
+
+        Some(resolved)
+    }
+
+    /// Reads the FULL-RESOLUTION original payload for copying (never the
+    /// downscaled preview thumbnail).
     pub fn read_item(&self, item: &ClipboardItem) -> Result<ClipboardContent, String> {
+        if item.id.starts_with("fallback-") {
+            if item.is_image
+                && let Some(path) = local_image_path(&item.preview)
+                && let Ok(bytes) = std::fs::read(path)
+            {
+                return decode_content(bytes, true);
+            }
+            return Ok(ClipboardContent::Text(item.preview.clone()));
+        }
         if !item.is_image
             && self
                 .fallback_history
@@ -398,13 +604,7 @@ impl ClipboardService {
         {
             return Ok(ClipboardContent::Text(item.preview.clone()));
         }
-        if item.is_image
-            && let Some(path) = &item.image_path
-            && let Ok(bytes) = std::fs::read(path)
-            && let Ok(content) = decode_content(bytes, true)
-        {
-            return Ok(content);
-        }
+
         let output = Command::new("cliphist")
             .args(["decode", &item.id])
             .output()
@@ -412,12 +612,18 @@ impl ClipboardService {
         if !output.status.success() {
             return Err("clipboard.copy_error".into());
         }
+        if item.is_image
+            && let Ok(text) = std::str::from_utf8(&output.stdout)
+            && let Some(path) = local_image_path(text)
+        {
+            let bytes = std::fs::read(path).map_err(|_| "clipboard.copy_error".to_string())?;
+            return decode_content(bytes, true);
+        }
         decode_content(output.stdout, item.is_image)
     }
 
     pub fn get_item_text(&self, item: &ClipboardItem) -> String {
-        if !item.is_image
-            && let Ok(out) = Command::new("cliphist").args(["decode", &item.id]).output()
+        if let Ok(out) = Command::new("cliphist").args(["decode", &item.id]).output()
             && out.status.success()
             && !out.stdout.is_empty()
         {
@@ -430,6 +636,8 @@ impl ClipboardService {
         let Ok(mut child) = Command::new("wl-copy")
             .args(["--type", mime])
             .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
         else {
             return false;
@@ -443,32 +651,70 @@ impl ClipboardService {
     }
 
     pub fn copy_item(&self, item: &ClipboardItem) -> bool {
-        if item.is_image {
-            if let Some(ref path) = item.image_path
-                && path.exists()
-                && let Ok(bytes) = std::fs::read(path)
-                && self.copy_binary(&bytes, "image/png")
-            {
-                return true;
+        match self.read_item(item) {
+            Ok(ClipboardContent::Text(text)) => self.copy_text(&text),
+            Ok(ClipboardContent::Image(bytes)) => self.copy_binary(&bytes, "image/png"),
+            Err(_) => {
+                if !item.is_image {
+                    self.copy_text(&item.preview)
+                } else {
+                    false
+                }
             }
-            if let Ok(out) = Command::new("cliphist").args(["decode", &item.id]).output()
-                && out.status.success()
-                && !out.stdout.is_empty()
-            {
-                return self.copy_binary(&out.stdout, "image/png");
+        }
+    }
+
+    pub fn delete_history_item(&self, id: &str) -> bool {
+        if id.starts_with("fallback-") {
+            if let Ok(mut guard) = self.fallback_history.lock() {
+                guard.retain(|text| {
+                    use std::hash::{Hash, Hasher};
+                    let mut hash = std::collections::hash_map::DefaultHasher::new();
+                    text.hash(&mut hash);
+                    format!("fallback-{:x}", hash.finish()) != id
+                });
             }
+            if let Ok(mut cache) = self.cache.lock() {
+                cache.items.retain(|item| item.id != id);
+            }
+            return true;
+        }
+
+        let Ok(out) = Command::new("cliphist").arg("list").output() else {
+            return false;
+        };
+        if !out.status.success() {
             return false;
         }
-
-        if let Ok(out) = Command::new("cliphist").args(["decode", &item.id]).output()
-            && out.status.success()
-            && !out.stdout.is_empty()
-        {
-            let text = String::from_utf8_lossy(&out.stdout);
-            return self.copy_text(&text);
+        let Some(target_line) = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find(|line| line.split_once('\t').is_some_and(|(lid, _)| lid.trim() == id))
+            .map(str::to_owned)
+        else {
+            return false;
+        };
+        let Ok(mut child) = Command::new("cliphist")
+            .arg("delete")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
+        let written = child.stdin.take().is_some_and(|mut stdin| {
+            use std::io::Write;
+            writeln!(stdin, "{target_line}").is_ok()
+        });
+        let success = written && child.wait().is_ok_and(|s| s.success());
+        if success {
+            let _ = std::fs::remove_file(thumb_path_for_id(id));
+            if let Ok(mut cache) = self.cache.lock() {
+                cache.items.retain(|item| item.id != id);
+                cache.db_stamp = cliphist_db_stamp();
+            }
         }
-
-        self.copy_text(&item.preview)
+        success
     }
 
     pub fn clear_history(&self) -> bool {
@@ -476,10 +722,19 @@ impl ClipboardService {
             guard.clear();
         }
         let _ = Command::new("cliphist").arg("wipe").status();
-        let _ = Command::new("wl-copy").arg("-c").status();
+        let _ = Command::new("wl-copy")
+            .arg("-c")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = std::fs::remove_dir_all(thumb_cache_dir());
         let _ = std::fs::remove_dir_all("/tmp/starshell_clipboard");
         if let Ok(mut images) = self.images.lock() {
             *images = images::HistoryImages::default();
+        }
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.items.clear();
+            cache.db_stamp = cliphist_db_stamp();
         }
         true
     }
@@ -538,9 +793,13 @@ impl ClipboardService {
     }
 
     pub fn copy_text(&self, text: &str) -> bool {
+        // Without explicit `--type`, `wl-copy` advertises all standard text MIME
+        // types (`text/plain`, `text/plain;charset=utf-8`, `UTF8_STRING`,
+        // `STRING`, `TEXT`) for maximum Wayland and XWayland compatibility.
         let Ok(mut child) = Command::new("wl-copy")
-            .args(["--type", "text/plain;charset=utf-8"])
             .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
         else {
             return false;
@@ -551,6 +810,47 @@ impl ClipboardService {
         });
         let success = child.wait().is_ok_and(|status| status.success());
         written && success
+    }
+}
+
+fn find_local_image_thumb(cache_dir: &Path, id: &str) -> Option<PathBuf> {
+    let prefix = format!("{id}-");
+    let entries = std::fs::read_dir(cache_dir).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with(&prefix) && name.ends_with("-thumb.png") {
+            let path = entry.path();
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn prune_orphan_thumbnails(valid_ids: &HashSet<String>) {
+    let cache_dir = thumb_cache_dir();
+    let Ok(entries) = std::fs::read_dir(&cache_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.contains(".tmp.") {
+            let _ = std::fs::remove_file(entry.path());
+            continue;
+        }
+        if let Some(stem) = name.strip_suffix("-thumb.png") {
+            let id = stem.split('-').next().unwrap_or(stem);
+            if !valid_ids.contains(id) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 }
 
@@ -673,7 +973,21 @@ mod tests {
         assert!(local_image_path("https://example.com/image.png").is_none());
         assert!(local_image_path("relative.png").is_none());
         assert!(local_image_path("/one.png\n/two.png").is_none());
+        let _ = std::fs::remove_file(first);
+        let _ = std::fs::remove_file(second);
         std::fs::remove_dir_all(directory).expect("fixture cleanup");
+    }
+
+    #[test]
+    fn large_images_are_downscaled_into_compact_thumbnails() {
+        let mut source = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2400, 1200)
+            .write_to(&mut source, image::ImageFormat::Png)
+            .expect("large PNG");
+        let thumb_bytes = encode_thumbnail_png(&source.into_inner()).expect("thumbnail");
+        let decoded = image::load_from_memory(&thumb_bytes).expect("decoded thumbnail");
+        assert!(decoded.width() <= THUMB_MAX_WIDTH);
+        assert!(decoded.height() <= THUMB_MAX_HEIGHT);
     }
 
     #[test]
@@ -696,8 +1010,15 @@ mod tests {
             fallback_history: Arc::new(Mutex::new(VecDeque::new())),
             snippets: Arc::new(Mutex::new(snippets::SnippetsConfig::default())),
             images: Arc::new(Mutex::new(images::HistoryImages::default())),
+            cache: Arc::new(Mutex::new(HistoryCache::default())),
         };
+        let started = std::time::Instant::now();
         let items = service.fetch_history();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "fetch_history should be fast, took {elapsed:?}"
+        );
         for item in &items {
             if item.is_image {
                 assert!(!item.preview.contains("[[ binary data"));

@@ -15,6 +15,7 @@ use gpui::{
 };
 use services::{
     AppState, BarEdge, BarMode, DisplayCandidate, DisplayFailures, DisplayKey, DisplayTarget,
+    FocusedWindowTarget,
 };
 use ui::theme::Theme;
 use ui::tokens::{size, units_to_pixels};
@@ -63,6 +64,7 @@ pub struct Shell {
     overlay_presented: Option<Arc<AtomicBool>>,
     overlay_sizes: Vec<(Option<DisplayId>, gpui::Size<Pixels>)>,
     surface: Option<Surface>,
+    last_focused_window: Option<FocusedWindowTarget>,
 }
 
 impl Global for Shell {}
@@ -87,6 +89,11 @@ impl Shell {
 
     pub fn current(cx: &App) -> Option<Surface> {
         cx.try_global::<Shell>().and_then(|shell| shell.surface)
+    }
+
+    pub fn last_focused_window(cx: &App) -> Option<FocusedWindowTarget> {
+        cx.try_global::<Shell>()
+            .and_then(|shell| shell.last_focused_window.clone())
     }
 
     pub fn bar_height(cx: &App) -> Pixels {
@@ -148,6 +155,9 @@ impl Shell {
             return;
         }
         let compositor = cx.global::<AppState>().compositor.clone();
+        if Self::current(cx).is_none() {
+            cx.global_mut::<Shell>().last_focused_window = compositor.focused_window_target();
+        }
         let focused_output = compositor.focused_output();
         let focused_target = placement
             .display
@@ -487,12 +497,14 @@ impl Shell {
         cx.spawn(async move |cx| {
             let mut previous = (
                 initial.bar.clone(),
+                initial.clipboard.clone(),
                 initial.ui.reduce_motion,
                 initial.ui.clock_24_hour,
             );
             while let Ok(config) = changes.recv().await {
                 let current = (
                     config.bar.clone(),
+                    config.clipboard.clone(),
                     config.ui.reduce_motion,
                     config.ui.clock_24_hour,
                 );

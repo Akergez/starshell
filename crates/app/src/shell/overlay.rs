@@ -3,13 +3,13 @@ use gpui::{
     ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
-use services::BarEdge;
+use services::{BarEdge, ClipboardPosition};
 use ui::components::fade_in;
 use ui::theme::Theme;
 use ui::tokens::{Spacing, size, units_to_pixels};
 
 use super::{Shell, Surface};
-use crate::applets;
+use crate::applets::{self, AppletKind};
 
 pub struct Content {
     pub view: AnyView,
@@ -108,13 +108,23 @@ pub fn horizontal_offset(
     }
 }
 
+pub fn centered_clipboard_top(viewport_height: Pixels, font_size: f32, inset: Pixels) -> Pixels {
+    let estimated_height = units_to_pixels(size::APPLET_HEIGHT + 140.0, font_size);
+    let max_available = (viewport_height - inset * 2.0).max(px(0.0));
+    let target_height = estimated_height.min(max_available);
+    ((viewport_height - target_height) / 2.0).max(inset)
+}
+
 impl Render for Overlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
         let font_size = theme.font_size * self.scale(cx);
         window.set_rem_size(px(font_size));
         let viewport = window.viewport_size();
-        let bar = cx.global::<services::AppState>().config.get().bar.clone();
+        let app_config = cx.global::<services::AppState>().config.get();
+        let bar = app_config.bar.clone();
+        let clipboard_centered = self.surface == Surface::Applet(AppletKind::Clipboard)
+            && app_config.clipboard.position == ClipboardPosition::Center;
         let hidden_bar = if bar.autohide {
             units_to_pixels(bar.clamped_height() - size::BAR_HIDDEN_STRIP, font_size)
         } else {
@@ -127,11 +137,13 @@ impl Render for Overlay {
             .width(font_size)
             .min((viewport.width - inset * 2.0).max(px(0.0)));
         let bottom = Shell::bar_position(cx) == BarEdge::Bottom;
+        let center_top = centered_clipboard_top(viewport.height, font_size, inset);
         let max_height = match self.surface {
             Surface::Launcher => {
                 (viewport.height - units_to_pixels(size::LAUNCHER_OFFSET, font_size) - inset)
                     .max(px(0.0))
             }
+            _ if clipboard_centered => (viewport.height - center_top - inset).max(px(0.0)),
             _ => (viewport.height - gap - hidden_bar - inset).max(px(0.0)),
         };
         let content = fade_in(
@@ -163,6 +175,9 @@ impl Render for Overlay {
                 .left(((viewport.width - width) / 2.0).max(px(0.0))),
             Surface::Launcher => positioned
                 .top(units_to_pixels(size::LAUNCHER_OFFSET, font_size))
+                .left(((viewport.width - width) / 2.0).max(inset)),
+            Surface::Applet(AppletKind::Clipboard) if clipboard_centered => positioned
+                .top(center_top)
                 .left(((viewport.width - width) / 2.0).max(inset)),
             Surface::Applet(kind) => positioned
                 .left(horizontal_offset(
@@ -220,5 +235,15 @@ mod tests {
             horizontal_offset(None, px(200.0), px(1000.0), inset),
             px(784.0)
         );
+    }
+
+    #[test]
+    fn centered_clipboard_top_centers_and_clamps_to_inset() {
+        let inset = px(16.0);
+        let top = centered_clipboard_top(px(1080.0), 12.0, inset);
+        assert!(top > px(200.0) && top < px(350.0), "unexpected top: {top:?}");
+
+        let small_top = centered_clipboard_top(px(400.0), 15.0, inset);
+        assert_eq!(small_top, inset);
     }
 }
