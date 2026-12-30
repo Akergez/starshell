@@ -61,7 +61,7 @@ impl SliderRow {
 impl RenderOnce for SliderRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>();
-        let small_text = TextSize::Small.pixels(theme.font_size);
+        let small_text = TextSize::Small.rems();
         div()
             .flex()
             .items_center()

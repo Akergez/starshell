@@ -71,7 +71,7 @@ impl RenderOnce for SegmentedControl {
                 .h(units(size::CONTROL - Spacing::XXSmall.value() * 2.0))
                 .px(Spacing::Small.rems())
                 .rounded_full()
-                .text_size(TextSize::Small.pixels(theme.font_size))
+                .text_size(TextSize::Small.rems())
                 .font_weight(if selected {
                     FontWeight::SEMIBOLD
                 } else {

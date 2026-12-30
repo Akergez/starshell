@@ -238,7 +238,7 @@ impl RenderOnce for Button {
             .border_1()
             .border_color(colors.border)
             .text_color(colors.foreground)
-            .text_size(self.size.text_size().pixels(theme.font_size))
+            .text_size(self.size.text_size().rems())
             .font_weight(FontWeight::MEDIUM)
             .transitions(|transitions| {
                 transitions

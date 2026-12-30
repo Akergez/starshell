@@ -10,6 +10,21 @@ use ui::theme::Theme;
 use ui::tokens::{IconSize, Spacing, TextSize, units};
 
 pub const REPLY_ACTION: &str = "inline-reply";
+const MAX_BODY_LINES: usize = 4;
+
+fn clamp_lines(text: &str, max_lines: usize) -> String {
+    let mut lines = text.lines();
+    let kept: Vec<&str> = lines.by_ref().take(max_lines).collect();
+    if lines.next().is_some() {
+        let mut out = kept.join("\n");
+        let trimmed_len = out.trim_end().len();
+        out.truncate(trimmed_len);
+        out.push('…');
+        out
+    } else {
+        text.to_string()
+    }
+}
 
 pub fn icon(item: &NotificationItem, theme: &Theme) -> AnyElement {
     let path = if item.app_icon.is_empty() {
@@ -92,34 +107,71 @@ pub fn render_card(
                                 .flex_1()
                                 .min_w_0()
                                 .gap(Spacing::XXSmall.rems())
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap(Spacing::Small.rems())
-                                        .text_size(small)
-                                        .text_color(theme.text_muted())
-                                        .child(
+                                .when(
+                                    item.app_name
+                                        .trim()
+                                        .eq_ignore_ascii_case(item.summary.trim()),
+                                    |column| {
+                                        column.child(
                                             div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .child(item.app_name.clone()),
+                                                .flex()
+                                                .items_baseline()
+                                                .gap(Spacing::Small.rems())
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .truncate()
+                                                        .child(item.summary.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(small)
+                                                        .text_color(theme.text_muted())
+                                                        .child(age(item)),
+                                                ),
                                         )
-                                        .child(age(item)),
+                                    },
                                 )
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .truncate()
-                                        .child(item.summary.clone()),
+                                .when(
+                                    !item
+                                        .app_name
+                                        .trim()
+                                        .eq_ignore_ascii_case(item.summary.trim()),
+                                    |column| {
+                                        column
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .gap(Spacing::Small.rems())
+                                                    .text_size(small)
+                                                    .text_color(theme.text_muted())
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .child(item.app_name.clone()),
+                                                    )
+                                                    .child(age(item)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .truncate()
+                                                    .child(item.summary.clone()),
+                                            )
+                                    },
                                 )
                                 .when(!item.body.is_empty(), |column| {
                                     column.child(
                                         div()
                                             .text_size(small)
                                             .text_color(theme.text_muted())
-                                            .line_clamp(4)
-                                            .child(item.body.clone()),
+                                            .overflow_hidden()
+                                            .line_clamp(MAX_BODY_LINES)
+                                            .child(clamp_lines(&item.body, MAX_BODY_LINES)),
                                     )
                                 }),
                         ),
