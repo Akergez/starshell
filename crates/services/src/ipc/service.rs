@@ -1,7 +1,9 @@
 use super::{IpcCommand, decode_command, encode_command, idle, socket_path};
 use crate::idle::{IdleHandle, IdleService};
 use std::collections::VecDeque;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -59,11 +61,51 @@ enum AcquireResult {
     Error(String),
 }
 
+struct InstanceLock {
+    _file: File,
+    socket_path: PathBuf,
+}
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.socket_path);
+    }
+}
+
 /// Subscriber for IPC messages from other instances based on gpui-shell design.
 pub struct IpcSubscriber {
     listener: Option<TokioUnixListener>,
     socket_path: PathBuf,
+    _instance_lock: Option<InstanceLock>,
     pub initial_command: Option<IpcCommand>,
+}
+
+fn try_lock_instance(name: &str) -> std::io::Result<Option<InstanceLock>> {
+    let sock = socket_path(name);
+    let lock_path = sock.with_extension("lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    // SAFETY: `file` owns a valid open file descriptor.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        let mut f = file;
+        let _ = f.set_len(0);
+        let _ = write!(f, "{}\n", std::process::id());
+        return Ok(Some(InstanceLock {
+            _file: f,
+            socket_path: sock,
+        }));
+    }
+    let err = std::io::Error::last_os_error();
+    if err.kind() == std::io::ErrorKind::WouldBlock {
+        Ok(None)
+    } else {
+        Err(err)
+    }
 }
 
 impl std::fmt::Debug for IpcSubscriber {
@@ -144,7 +186,21 @@ impl IpcSubscriber {
             return AcquireResult::NotRunning;
         }
 
-        // No existing instance and no command, become primary
+        // No existing instance and no command, acquire an OS-level exclusive
+        // lock so two daemon instances can never bind concurrently or leave an
+        // orphaned duplicate process running in the background.
+        let instance_lock = match try_lock_instance(name) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => {
+                crate::log_info!(
+                    "IPC",
+                    "Another primary {name} instance already holds the instance lock; exiting"
+                );
+                return AcquireResult::Secondary;
+            }
+            Err(e) => return AcquireResult::Error(format!("Failed to acquire instance lock: {e}")),
+        };
+
         if path.exists()
             && let Err(e) = std::fs::remove_file(&path)
         {
@@ -170,6 +226,7 @@ impl IpcSubscriber {
         AcquireResult::Primary(IpcSubscriber {
             listener: Some(tokio_listener),
             socket_path: path,
+            _instance_lock: Some(instance_lock),
             initial_command: command,
         })
     }
@@ -181,7 +238,9 @@ impl IpcSubscriber {
     fn start_listener_with(&mut self, idle: Option<IdleHandle>) {
         if let Some(listener) = self.listener.take() {
             let path_clone = self.socket_path.clone();
+            let lock_guard = self._instance_lock.take();
             crate::spawn_tokio(async move {
+                let _keep_lock_alive = lock_guard;
                 accept_loop(listener, path_clone, idle).await;
             });
         }
@@ -266,5 +325,24 @@ async fn handle_connection(
             command
         );
         push_ipc_command(command);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instance_lock_prevents_duplicate_primary_daemon() {
+        let name = format!("starshell-lock-test-{}", std::process::id());
+        let first = try_lock_instance(&name)
+            .expect("lock attempt 1")
+            .expect("first instance acquires lock");
+        let second = try_lock_instance(&name).expect("lock attempt 2");
+        assert!(second.is_none(), "second instance must not acquire lock");
+        drop(first);
+        let third = try_lock_instance(&name).expect("lock attempt 3");
+        assert!(third.is_some(), "lock should be released after drop");
+        let _ = std::fs::remove_file(socket_path(&name).with_extension("lock"));
     }
 }
