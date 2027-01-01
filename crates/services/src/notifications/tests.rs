@@ -505,3 +505,49 @@ fn test_dnd_toggle_and_suppression() {
     store.toggle_dnd();
     assert!(!store.is_dnd_enabled());
 }
+
+#[test]
+fn popup_timeouts_are_clamped_to_sane_bounds() {
+    let store = NotificationStore::new();
+    store.add_notification(
+        "App".into(),
+        String::new(),
+        "Huge".into(),
+        String::new(),
+        600_000,
+    );
+    assert_eq!(
+        store.get_latest_active_notification().unwrap().timeout,
+        Duration::from_secs(10)
+    );
+
+    store.add_notification(
+        "App".into(),
+        String::new(),
+        "Tiny".into(),
+        String::new(),
+        100,
+    );
+    assert_eq!(
+        store.get_latest_active_notification().unwrap().timeout,
+        Duration::from_secs(2)
+    );
+
+    store.add_notification("App".into(), String::new(), "Zero".into(), String::new(), 0);
+    assert_eq!(
+        store.get_latest_active_notification().unwrap().timeout,
+        Duration::from_secs(5)
+    );
+
+    store.add_notification(
+        "App".into(),
+        String::new(),
+        "Default".into(),
+        String::new(),
+        -1,
+    );
+    assert_eq!(
+        store.get_latest_active_notification().unwrap().timeout,
+        Duration::from_secs(5)
+    );
+}

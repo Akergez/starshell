@@ -10,9 +10,9 @@ use gpui::{
     px,
 };
 use services::{BarEdge, NotificationItem, NotificationStore};
-use ui::components::fade_in;
+use ui::components::{fade_in, fade_out};
 use ui::theme::Theme;
-use ui::tokens::{Radius, Spacing, size, units_to_pixels};
+use ui::tokens::{Radius, Spacing, motion, size, units_to_pixels};
 
 use crate::applets::AppletKind;
 use crate::shell::{Placement, Shell, Surface};
@@ -53,14 +53,28 @@ fn sync(cx: &mut App) {
             }
         }
         (None, Some(handle)) => {
-            cx.global_mut::<PopupWindow>().0 = None;
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            let _ = handle.update(cx, |popup, _, cx| popup.begin_exit(cx));
         }
         (Some(_), Some(handle)) => {
             let _ = handle.update(cx, |popup, _, cx| popup.refresh(cx));
         }
         (None, None) => {}
     }
+}
+
+fn finish_close(cx: &mut App) {
+    let Some(handle) = cx.global::<PopupWindow>().0 else {
+        return;
+    };
+    let still_exiting = handle
+        .read_with(cx, |popup, _| popup.exiting)
+        .unwrap_or(false);
+    if !still_exiting {
+        return;
+    }
+    cx.global_mut::<PopupWindow>().0 = None;
+    NotificationStore::global().set_hovered(false);
+    let _ = handle.update(cx, |_, window, _| window.remove_window());
 }
 
 fn popup_font_size(cx: &App) -> f32 {
@@ -109,33 +123,55 @@ fn window_options(cx: &App) -> WindowOptions {
 
 pub struct NotificationPopup {
     item: Option<NotificationItem>,
+    exiting: bool,
     height: Rc<Cell<Pixels>>,
     _expiry: Option<Task<()>>,
+    _close: Option<Task<()>>,
 }
 
 impl NotificationPopup {
     fn new(cx: &mut Context<Self>) -> Self {
         let mut popup = Self {
             item: None,
+            exiting: false,
             height: Rc::new(Cell::new(px(0.0))),
             _expiry: None,
+            _close: None,
         };
         popup.refresh(cx);
         popup
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.item = NotificationStore::global().get_latest_active_notification();
-        self._expiry = self.item.as_ref().map(|item| {
-            let remaining = item
-                .timeout
-                .saturating_sub(item.received_at.elapsed())
-                .max(Duration::from_millis(100));
+        let store = NotificationStore::global();
+        self.item = store.get_latest_active_notification();
+        self.exiting = false;
+        self._close = None;
+        self._expiry = store.remaining_popup_duration().map(|remaining| {
+            let wait = remaining.max(Duration::from_millis(50));
             cx.spawn(async move |_, cx| {
-                cx.background_executor().timer(remaining).await;
+                cx.background_executor().timer(wait).await;
                 cx.update(sync);
             })
         });
+        cx.notify();
+    }
+
+    fn begin_exit(&mut self, cx: &mut Context<Self>) {
+        if self.exiting {
+            return;
+        }
+        self.exiting = true;
+        self._expiry = None;
+        if cx.reduce_motion() {
+            cx.defer(finish_close);
+            return;
+        }
+        let duration = motion::FAST + Duration::from_millis(16);
+        self._close = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(duration).await;
+            cx.update(finish_close);
+        }));
         cx.notify();
     }
 }
@@ -150,18 +186,13 @@ impl Render for NotificationPopup {
         };
         let height = self.height.clone();
         let width = popup_width(cx);
-        let card = super::render_card(
-            &item,
-            &theme,
-            |item, cx| super::open_notification(item, cx),
-            |_, cx| {
-                Shell::open(
-                    Surface::Applet(AppletKind::Notifications),
-                    Placement::default(),
-                    cx,
-                );
-            },
-        )
+        let card = super::render_card(&item, &theme, super::open_notification, |_, cx| {
+            Shell::open(
+                Surface::Applet(AppletKind::Notifications),
+                Placement::default(),
+                cx,
+            );
+        })
         .bg(theme.surface_container_low())
         .border_1()
         .border_color(theme.outline_variant())
@@ -170,13 +201,19 @@ impl Render for NotificationPopup {
         .text_size(px(font_size))
         .text_color(theme.text());
 
+        let animated = if self.exiting {
+            fade_out(("notification-popup-out", item.id as usize), card).into_any_element()
+        } else {
+            fade_in(("notification-popup-in", item.id as usize), card).into_any_element()
+        };
+
         div()
             .id("notification-popup")
             .flex()
             .flex_col()
             .w(width)
             .on_hover(|hovered, _, _| NotificationStore::global().set_hovered(*hovered))
-            .child(fade_in(("notification-popup", item.id as usize), card))
+            .child(animated)
             .child(
                 canvas(
                     move |bounds, window, _| {

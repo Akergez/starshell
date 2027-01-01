@@ -9,11 +9,13 @@ use gpui::{
 };
 use services::{
     AppConfig, AppState, BarLayout, BarMode, BarModule, IconSource, PopEvent, PopLauncher,
-    PopRequest, PopResponse, SearchResult, description_line, tray::dbus_menu::DBusMenuItem,
+    PopRequest, PopResponse, RecordStatus, SearchResult, tray::dbus_menu::DBusMenuItem,
 };
-use ui::components::{Input, InputState, ListRow, caption, card, divider, panel, section_label};
-use ui::theme::Theme;
-use ui::tokens::{IconSize, Radius, Spacing, TextSize, motion, size, units};
+use ui::components::{
+    Input, InputState, ListRow, caption, card, divider, panel, reveal, section_label,
+};
+use ui::theme::{Theme, mix};
+use ui::tokens::{IconSize, Radius, Spacing, TextSize, motion, size, units, units_to_pixels};
 
 use crate::applets::registry::{self, AppletGui, LauncherPillContext, LauncherView};
 use crate::shell::Shell;
@@ -59,7 +61,10 @@ impl UnifiedLauncher {
         if self.rail_focused {
             self.focus.clone()
         } else {
-            self.body.focus.clone().unwrap_or_else(|| self.focus.clone())
+            self.body
+                .focus
+                .clone()
+                .unwrap_or_else(|| self.focus.clone())
         }
     }
 
@@ -70,15 +75,8 @@ impl UnifiedLauncher {
 
     fn configured_modules(cx: &App) -> Vec<BarModule> {
         let layout = &cx.global::<AppState>().config.get().bar.layout;
-        let mut modules = vec![BarModule::Launcher];
-        for list in [&layout.left, &layout.middle, &layout.right] {
-            for module in BarLayout::resolve(list) {
-                if !modules.contains(&module) {
-                    modules.push(module);
-                }
-            }
-        }
-        modules
+        let (left, middle, right) = unified_sections(layout);
+        left.into_iter().chain(middle).chain(right).collect()
     }
 
     fn visible_modules(&self, snapshot: &Snapshot, cx: &App) -> Vec<BarModule> {
@@ -328,10 +326,157 @@ fn build_launcher_body(
     }
 }
 
+fn unified_sections(layout: &BarLayout) -> (Vec<BarModule>, Vec<BarModule>, Vec<BarModule>) {
+    let mut seen = Vec::new();
+    let mut collect = |keys: &[String]| {
+        let mut out = Vec::new();
+        for module in BarLayout::resolve(keys) {
+            if !seen.contains(&module) {
+                seen.push(module);
+                out.push(module);
+            }
+        }
+        out
+    };
+    let mut left = collect(&layout.left);
+    let middle = collect(&layout.middle);
+    let right = collect(&layout.right);
+    if !seen.contains(&BarModule::Launcher) {
+        left.insert(0, BarModule::Launcher);
+    }
+    (left, middle, right)
+}
+
+fn module_pill_width_units(module: BarModule, snapshot: &Snapshot) -> f32 {
+    match module {
+        BarModule::Launcher => 92.0,
+        BarModule::Workspaces => {
+            let count = snapshot
+                .workspaces
+                .iter()
+                .filter(|workspace| !workspace.is_special)
+                .count()
+                .max(1);
+            count as f32 * 26.0 + 18.0
+        }
+        BarModule::Media => {
+            if snapshot.player().is_some() {
+                148.0
+            } else {
+                0.0
+            }
+        }
+        BarModule::Clock => 58.0,
+        BarModule::Recorder => {
+            if snapshot.record != RecordStatus::Stopped {
+                72.0
+            } else {
+                size::CONTROL
+            }
+        }
+        BarModule::Shelf => {
+            if snapshot.shelf_count > 0 {
+                52.0
+            } else {
+                size::CONTROL
+            }
+        }
+        BarModule::KeyboardLayout => {
+            if snapshot.keyboard_layout.is_some() {
+                40.0
+            } else {
+                0.0
+            }
+        }
+        BarModule::Tray => {
+            if snapshot.tray.is_empty() {
+                size::CONTROL
+            } else {
+                snapshot.tray.len().min(4) as f32 * 26.0 + 16.0
+            }
+        }
+        BarModule::Notifications => {
+            if snapshot.notification_count > 0 {
+                54.0
+            } else {
+                size::CONTROL
+            }
+        }
+        BarModule::Clipboard => size::CONTROL,
+        BarModule::System => size::CONTROL,
+        BarModule::Audio => 70.0,
+        BarModule::Displays => {
+            if !snapshot.displays.is_empty() || !snapshot.keyboard_backlights.is_empty() {
+                size::CONTROL
+            } else {
+                0.0
+            }
+        }
+        BarModule::ControlCenter => {
+            let mut icon_count = 1usize;
+            if snapshot.network.bluetooth_enabled {
+                icon_count += 1;
+            }
+            if snapshot.vpn.active().is_some() {
+                icon_count += 1;
+            }
+            if snapshot.capture.microphone_in_use {
+                icon_count += 1;
+            }
+            if snapshot.capture.camera_in_use {
+                icon_count += 1;
+            }
+            let battery_width = if snapshot.battery.is_some() {
+                54.0
+            } else {
+                0.0
+            };
+            icon_count as f32 * 20.0 + battery_width + 24.0
+        }
+        BarModule::WindowControls => 0.0,
+    }
+}
+
+fn section_width_units(modules: &[BarModule], snapshot: &Snapshot) -> f32 {
+    let mut width = 0.0f32;
+    let mut count = 0usize;
+    for &module in modules {
+        let item_w = module_pill_width_units(module, snapshot);
+        if item_w > 0.0 {
+            width += item_w;
+            count += 1;
+        }
+    }
+    if count > 1 {
+        width += (count - 1) as f32 * Spacing::XSmall.value();
+    }
+    width
+}
+
+fn unified_width_from_sections(left_w: f32, middle_w: f32, right_w: f32) -> f32 {
+    let outer_pad = Spacing::Small.value() * 2.0 + 16.0;
+    let needed = if middle_w > 0.0 {
+        let side = left_w.max(right_w);
+        side * 2.0 + middle_w + Spacing::Medium.value() * 2.0 + outer_pad
+    } else {
+        left_w + right_w + Spacing::Medium.value() + outer_pad
+    };
+    needed.max(size::LAUNCHER)
+}
+
+pub fn unified_width_units(layout: &BarLayout, snapshot: &Snapshot) -> f32 {
+    let (left, middle, right) = unified_sections(layout);
+    let left_w = section_width_units(&left, snapshot);
+    let middle_w = section_width_units(&middle, snapshot);
+    let right_w = section_width_units(&right, snapshot);
+    unified_width_from_sections(left_w, middle_w, right_w)
+}
+
 impl Render for UnifiedLauncher {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
-        let unified = cx.global::<AppState>().config.get().bar.mode == BarMode::Launcher;
+        let config = cx.global::<AppState>().config.get();
+        let unified = config.bar.mode == BarMode::Launcher;
         if !unified {
             return div()
                 .id("unified-launcher")
@@ -348,7 +493,7 @@ impl Render for UnifiedLauncher {
                 );
         }
         let snapshot = self.state.read(cx).snapshot.clone();
-        let modules = Self::configured_modules(cx);
+        let (left_modules, middle_modules, right_modules) = unified_sections(&config.bar.layout);
         let entity = cx.entity().downgrade();
         let on_select = Arc::new(
             move |module: BarModule, window: &mut Window, cx: &mut App| {
@@ -358,57 +503,119 @@ impl Render for UnifiedLauncher {
             },
         );
 
-        let pills: Vec<AnyElement> = modules
-            .into_iter()
-            .filter_map(|module| {
-                let ctx = LauncherPillContext {
-                    snapshot: &snapshot,
-                    theme,
-                    active: self.active_module == module,
-                    focused: self.rail_focused && self.focused_module == module,
-                    on_select: on_select.clone(),
-                };
-                registry::applet(module).render_launcher_pill(&ctx, cx)
-            })
-            .collect();
+        let render_section = |modules: Vec<BarModule>, cx: &App| -> Vec<AnyElement> {
+            modules
+                .into_iter()
+                .filter_map(|module| {
+                    let ctx = LauncherPillContext {
+                        snapshot: &snapshot,
+                        theme,
+                        active: self.active_module == module,
+                        focused: self.rail_focused && self.focused_module == module,
+                        on_select: on_select.clone(),
+                    };
+                    registry::applet(module).render_launcher_pill(&ctx, cx)
+                })
+                .collect()
+        };
 
-        let viewport_h = _window.viewport_size().height;
-        let top_offset = ui::tokens::units_to_pixels(size::LAUNCHER_OFFSET, theme.font_size);
-        let bar_and_gaps = ui::tokens::units_to_pixels(
-            size::CONTROL + Spacing::Medium.value() + Spacing::XLarge.value() * 2.0,
+        let left_pills = render_section(left_modules, cx);
+        let middle_pills = render_section(middle_modules, cx);
+        let right_pills = render_section(right_modules, cx);
+
+        let viewport_h = window.viewport_size().height;
+        let top_offset = units_to_pixels(size::LAUNCHER_OFFSET, theme.font_size);
+        let bar_and_gaps = units_to_pixels(
+            size::CONTROL
+                + Spacing::Small.value() * 2.0
+                + Spacing::Medium.value()
+                + Spacing::XLarge.value(),
             theme.font_size,
         );
-        let min_h = ui::tokens::units_to_pixels(size::PANEL_MIN_HEIGHT, theme.font_size);
+        let min_h = units_to_pixels(size::PANEL_MIN_HEIGHT, theme.font_size);
         let body_max_h = (viewport_h - top_offset - bar_and_gaps).max(min_h);
 
-        panel(theme)
+        let top_bar = div()
+            .id("launcher-floating-bar")
+            .flex_shrink_0()
+            .w_full()
+            .p(Spacing::Small.rems())
+            .rounded_full()
+            .bg(theme.surface_container_low())
+            .border_1()
+            .border_color(theme.outline_variant())
+            .font_family(theme.font_family())
+            .text_size(theme.font_size())
+            .text_color(theme.text())
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_start()
+                    .gap(Spacing::XSmall.rems())
+                    .children(left_pills),
+            )
+            .when(!middle_pills.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(Spacing::Medium.rems())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(Spacing::XSmall.rems())
+                        .children(middle_pills),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(Spacing::XSmall.rems())
+                    .children(right_pills),
+            );
+
+        div()
             .id("unified-launcher")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::capture_navigation))
             .on_key_down(cx.listener(Self::handle_key_down))
             .w_full()
+            .flex()
+            .flex_col()
             .gap(Spacing::Medium.rems())
-            .child(
-                div()
-                    .id("launcher-floating-bar")
-                    .flex_shrink_0()
-                    .w_full()
-                    .overflow_x_scroll()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(Spacing::XSmall.rems())
-                    .children(pills),
-            )
+            .child(top_bar)
             .child(
                 div()
                     .id("launcher-body-scroll")
                     .w_full()
                     .max_h(body_max_h)
                     .overflow_y_scroll()
-                    .child(self.body.view.clone()),
+                    .child(reveal(
+                        ElementId::Name(
+                            format!("launcher-body-{}", self.active_module.key()).into(),
+                        ),
+                        self.body.view.clone(),
+                    )),
             )
     }
+}
+
+fn format_description(description: &str) -> String {
+    description
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("  ")
 }
 
 fn is_open_window(result: &SearchResult) -> bool {
@@ -606,35 +813,48 @@ impl Drop for SearchView {
 impl Render for SearchView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>().clone();
+        let total = self.results.len();
         let rows: Vec<AnyElement> = self
             .results
             .iter()
             .enumerate()
             .map(|(index, result)| {
                 let selected = index == self.selected;
+                let window_entry = is_open_window(result);
                 let icon_path = self.icons.get(index).cloned().flatten();
-                let subtitle = description_line(&result.description);
+                let subtitle = format_description(&result.description);
                 let base = if selected {
                     theme.secondary_container()
                 } else {
-                    gpui::transparent_black()
+                    theme.surface_container_high()
                 };
-                let hover = if selected {
-                    theme.state_hover(base)
-                } else {
-                    theme.state_hover(theme.surface_container_high())
-                };
+                let hover = theme.state_hover(base);
                 let fg = if selected {
                     theme.on_secondary_container()
                 } else {
                     theme.text()
                 };
                 let sub_fg = if selected {
-                    theme.on_secondary_container()
+                    mix(
+                        theme.on_secondary_container(),
+                        theme.secondary_container(),
+                        0.22,
+                    )
                 } else {
                     theme.text_muted()
                 };
-                div()
+                let top_radius = if selected || index == 0 || index == self.selected + 1 {
+                    Radius::Large.rems()
+                } else {
+                    Radius::XSmall.rems()
+                };
+                let bottom_radius = if selected || index + 1 == total || index + 1 == self.selected
+                {
+                    Radius::Large.rems()
+                } else {
+                    Radius::XSmall.rems()
+                };
+                let row = div()
                     .id(ElementId::named_usize("launcher-result", index))
                     .w_full()
                     .flex()
@@ -642,7 +862,12 @@ impl Render for SearchView {
                     .gap(Spacing::Large.rems())
                     .px(Spacing::Large.rems())
                     .py(Spacing::Medium.rems())
-                    .rounded(Radius::Medium.rems())
+                    .rounded_t(top_radius)
+                    .rounded_b(bottom_radius)
+                    .when(selected && index > 0, |row| row.mt(Spacing::XSmall.rems()))
+                    .when(selected && index + 1 < total, |row| {
+                        row.mb(Spacing::XSmall.rems())
+                    })
                     .bg(base)
                     .cursor_pointer()
                     .hover(move |style| style.bg(hover))
@@ -655,12 +880,16 @@ impl Render for SearchView {
                             .flex_shrink_0()
                             .items_center()
                             .justify_center()
-                            .size(units(size::APPLICATION_ICON + 4.0))
-                            .rounded(Radius::Small.rems())
-                            .bg(if selected {
-                                theme.primary_container()
+                            .size(units(size::APPLICATION_ICON + 6.0))
+                            .rounded(if selected {
+                                Radius::Medium.rems()
                             } else {
-                                theme.surface_container_high()
+                                Radius::Small.rems()
+                            })
+                            .bg(if selected {
+                                theme.surface_container_lowest()
+                            } else {
+                                theme.surface_container_highest()
                             })
                             .child(match icon_path {
                                 Some(path) => img(path)
@@ -671,7 +900,7 @@ impl Render for SearchView {
                                     .path("package.svg")
                                     .size(IconSize::Medium.rems())
                                     .text_color(if selected {
-                                        theme.on_primary_container()
+                                        theme.primary()
                                     } else {
                                         theme.text_muted()
                                     })
@@ -690,7 +919,11 @@ impl Render for SearchView {
                                     .min_w_0()
                                     .truncate()
                                     .text_size(TextSize::Default.pixels(theme.font_size))
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_weight(if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
                                     .text_color(fg)
                                     .child(result.name.clone()),
                             )
@@ -705,9 +938,75 @@ impl Render for SearchView {
                                 )
                             }),
                     )
-                    .into_any_element()
+                    .when(window_entry, |row| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(Spacing::Medium.rems())
+                                .py(Spacing::XXSmall.rems())
+                                .rounded_full()
+                                .bg(if selected {
+                                    theme.primary_container()
+                                } else {
+                                    theme.surface_container_highest()
+                                })
+                                .text_color(if selected {
+                                    theme.on_primary_container()
+                                } else {
+                                    theme.primary()
+                                })
+                                .text_size(TextSize::XSmall.pixels(theme.font_size))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Window"),
+                        )
+                    });
+                row.into_any_element()
             })
             .collect();
+
+        let chip_base = if self.open_windows_first {
+            theme.primary_container()
+        } else {
+            theme.surface_container_highest()
+        };
+        let chip_hover = theme.state_hover(chip_base);
+        let chip_fg = if self.open_windows_first {
+            theme.on_primary_container()
+        } else {
+            theme.text_muted()
+        };
+        let windows_first_chip = div()
+            .id("launcher-windows-first-toggle")
+            .flex()
+            .items_center()
+            .gap(Spacing::XSmall.rems())
+            .h(units(size::BAR_CHIP + 2.0))
+            .px(Spacing::Medium.rems())
+            .rounded_full()
+            .cursor_pointer()
+            .bg(chip_base)
+            .text_color(chip_fg)
+            .text_size(TextSize::XSmall.pixels(theme.font_size))
+            .font_weight(FontWeight::SEMIBOLD)
+            .hover(move |style| style.bg(chip_hover))
+            .transitions(|transitions| {
+                transitions
+                    .bg(motion::fast_cubic())
+                    .text_color(motion::fast_cubic())
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.toggle_open_windows_first(cx);
+            }))
+            .when(self.open_windows_first, |chip| {
+                chip.child(
+                    svg()
+                        .path("check.svg")
+                        .size(IconSize::XSmall.rems())
+                        .text_color(chip_fg),
+                )
+            })
+            .child("Windows first");
 
         panel(&theme)
             .id("launcher-search-panel")
@@ -717,12 +1016,20 @@ impl Render for SearchView {
             .child(
                 Input::from_state("launcher-search-input", &self.query)
                     .placeholder("Search apps, windows and files")
+                    .h(units_to_pixels(size::LAUNCHER_SEARCH_BAR, theme.font_size))
+                    .rounded_full()
+                    .bg(theme.surface_container_high())
+                    .border_color(gpui::transparent_black())
+                    .focused_border_color(gpui::transparent_black())
                     .prefix(
-                        svg()
-                            .path("search.svg")
-                            .size(IconSize::Medium.rems())
-                            .text_color(theme.text_muted()),
+                        div().pl(Spacing::XSmall.rems()).child(
+                            svg()
+                                .path("search.svg")
+                                .size(IconSize::Medium.rems())
+                                .text_color(theme.primary()),
+                        ),
                     )
+                    .suffix(windows_first_chip)
                     .focused(true)
                     .w_full(),
             )
@@ -743,47 +1050,13 @@ impl Render for SearchView {
                             .track_scroll(&self.scroll)
                             .flex()
                             .flex_col()
-                            .gap(Spacing::XSmall.rems())
+                            .gap(Spacing::XXSmall.rems())
                             .max_h(units(size::APPLET_HEIGHT))
                             .overflow_y_scroll()
                             .children(rows),
                     )
                 }
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .pt(Spacing::XSmall.rems())
-                    .child(
-                        div()
-                            .id("launcher-windows-first-toggle")
-                            .flex()
-                            .items_center()
-                            .gap(Spacing::XSmall.rems())
-                            .px(Spacing::Medium.rems())
-                            .py(Spacing::XXSmall.rems())
-                            .rounded(Radius::Medium.rems())
-                            .cursor_pointer()
-                            .text_size(TextSize::Small.pixels(theme.font_size))
-                            .bg(if self.open_windows_first {
-                                theme.secondary_container()
-                            } else {
-                                theme.surface_container_high()
-                            })
-                            .text_color(if self.open_windows_first {
-                                theme.on_secondary_container()
-                            } else {
-                                theme.text_muted()
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.toggle_open_windows_first(cx);
-                            }))
-                            .child("Windows first"),
-                    ),
-            )
     }
 }
 
@@ -847,7 +1120,8 @@ impl TrayLauncherApplet {
             "up" => {
                 if self.menu_focused && !actions.is_empty() {
                     self.selected_menu = (self.selected_menu as isize - 1)
-                        .rem_euclid(actions.len() as isize) as usize;
+                        .rem_euclid(actions.len() as isize)
+                        as usize;
                 } else {
                     self.selected =
                         (self.selected as isize - 1).rem_euclid(tray.len() as isize) as usize;
@@ -1157,5 +1431,37 @@ mod tests {
             reordered.iter().map(|r| r.id).collect::<Vec<_>>(),
             vec![1, 3, 0, 2]
         );
+    }
+
+    #[test]
+    fn format_description_joins_without_middot() {
+        let formatted = format_description("Workspace 1\n\n ~/starshell \n");
+        assert_eq!(formatted, "Workspace 1  ~/starshell");
+        assert!(!formatted.contains('·'));
+    }
+
+    #[test]
+    fn unified_sections_preserves_zones_and_ensures_launcher() {
+        let layout = BarLayout {
+            left: vec!["workspaces".into()],
+            middle: vec!["clock".into()],
+            right: vec!["control-center".into()],
+        };
+        let (left, middle, right) = unified_sections(&layout);
+        assert_eq!(left, vec![BarModule::Launcher, BarModule::Workspaces]);
+        assert_eq!(middle, vec![BarModule::Clock]);
+        assert_eq!(right, vec![BarModule::ControlCenter]);
+    }
+
+    #[test]
+    fn unified_width_grows_for_crowded_bar_and_clamps_minimum_for_sparse() {
+        assert_eq!(
+            unified_width_from_sections(180.0, 58.0, 110.0),
+            size::LAUNCHER
+        );
+
+        let crowded = unified_width_from_sections(210.0, 58.0, 460.0);
+        assert!(crowded > size::LAUNCHER);
+        assert!(crowded >= 460.0 * 2.0 + 58.0);
     }
 }

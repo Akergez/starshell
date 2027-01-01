@@ -146,12 +146,9 @@ fn cover_display(display: DisplayId, bounds: Bounds<Pixels>, cx: &mut App) {
         let view = cx.new(LockScreen::new);
         let focus = view.read(cx).focus_handle.clone();
         window.focus(&focus, cx);
-        if auto_fingerprint {
-            view.update(cx, |screen, cx| {
-                screen.watch_resume(cx);
-                screen.start_fingerprint(cx);
-            });
-        }
+        view.update(cx, |screen, cx| {
+            screen.probe_fingerprint(auto_fingerprint, cx);
+        });
         view
     });
     match opened {

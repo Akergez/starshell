@@ -1,13 +1,14 @@
 use gpui::{
-    AnyView, App, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, px,
+    AnyView, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Subscription,
+    Window, div, prelude::FluentBuilder, px,
 };
-use services::{BarEdge, ClipboardPosition};
+use services::{BarEdge, BarMode, ClipboardPosition};
 use ui::components::fade_in;
 use ui::theme::Theme;
 use ui::tokens::{Spacing, size, units_to_pixels};
 
+use super::state::ShellState;
 use super::{Shell, Surface};
 use crate::applets::{self, AppletKind};
 
@@ -17,12 +18,14 @@ pub struct Content {
 }
 
 pub struct Overlay {
+    state: Entity<ShellState>,
     surface: Surface,
     anchor: Option<Pixels>,
     content: Content,
     focus: FocusHandle,
     generation: usize,
     _activation: Subscription,
+    _observe: Subscription,
 }
 
 impl Overlay {
@@ -32,6 +35,12 @@ impl Overlay {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let state = ShellState::global(cx);
+        let observe = cx.observe(&state, |overlay, _, cx| {
+            if overlay.surface == Surface::Launcher {
+                cx.notify();
+            }
+        });
         let content = applets::build(surface, window, cx);
         let focus = cx.focus_handle();
         let activation = cx.observe_window_activation(window, |overlay, window, cx| {
@@ -40,12 +49,14 @@ impl Overlay {
             }
         });
         let overlay = Self {
+            state,
             surface,
             anchor,
             content,
             focus,
             generation: 0,
             _activation: activation,
+            _observe: observe,
         };
         overlay.request_focus(window, cx);
         overlay
@@ -77,10 +88,18 @@ impl Overlay {
         window.focus(focus, cx);
     }
 
-    fn width(&self, font_size: f32) -> Pixels {
+    fn width(&self, font_size: f32, cx: &App) -> Pixels {
         let units = match self.surface {
             Surface::Applet(kind) => kind.width(),
-            Surface::Launcher => size::UNIFIED_LAUNCHER_BAR,
+            Surface::Launcher => {
+                let bar = &cx.global::<services::AppState>().config.get().bar;
+                if bar.mode == BarMode::Launcher {
+                    let snapshot = &self.state.read(cx).snapshot;
+                    crate::applets::launcher::unified_width_units(&bar.layout, snapshot)
+                } else {
+                    size::LAUNCHER
+                }
+            }
             Surface::Polkit => size::PANEL,
         };
         units_to_pixels(units, font_size)
@@ -134,7 +153,7 @@ impl Render for Overlay {
         let applet_gap = gap + hidden_bar;
         let inset = Spacing::XLarge.pixels(font_size);
         let width = self
-            .width(font_size)
+            .width(font_size, cx)
             .min((viewport.width - inset * 2.0).max(px(0.0)));
         let bottom = Shell::bar_position(cx) == BarEdge::Bottom;
         let center_top = centered_clipboard_top(viewport.height, font_size, inset);
@@ -241,7 +260,10 @@ mod tests {
     fn centered_clipboard_top_centers_and_clamps_to_inset() {
         let inset = px(16.0);
         let top = centered_clipboard_top(px(1080.0), 12.0, inset);
-        assert!(top > px(200.0) && top < px(350.0), "unexpected top: {top:?}");
+        assert!(
+            top > px(200.0) && top < px(350.0),
+            "unexpected top: {top:?}"
+        );
 
         let small_top = centered_clipboard_top(px(400.0), 15.0, inset);
         assert_eq!(small_top, inset);

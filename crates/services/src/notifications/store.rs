@@ -6,6 +6,11 @@ use std::time::{Duration, Instant};
 use super::item::{LatestNotification, NotificationItem};
 use super::server::NotificationServer;
 
+const DEFAULT_POPUP_TIMEOUT: Duration = Duration::from_secs(5);
+const MIN_POPUP_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_POPUP_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_HOVER_HOLD: Duration = Duration::from_secs(60);
+
 #[derive(Clone)]
 pub struct NotificationStore {
     pub(crate) items: Arc<Mutex<Vec<NotificationItem>>>,
@@ -98,9 +103,9 @@ impl NotificationStore {
         }
 
         let timeout_duration = if timeout_ms > 0 {
-            Duration::from_millis(timeout_ms as u64)
+            Duration::from_millis(timeout_ms as u64).clamp(MIN_POPUP_TIMEOUT, MAX_POPUP_TIMEOUT)
         } else {
-            Duration::from_secs(5)
+            DEFAULT_POPUP_TIMEOUT
         };
 
         let item = NotificationItem {
@@ -163,12 +168,28 @@ impl NotificationStore {
             let is_hover_active = guard
                 .hovered_at
                 .as_ref()
-                .is_some_and(|hovered_at| hovered_at.elapsed() < Duration::from_secs(60));
+                .is_some_and(|hovered_at| hovered_at.elapsed() < MAX_HOVER_HOLD);
             if is_hover_active || item.received_at.elapsed() < item.timeout {
                 return Some(item.clone());
             }
         }
         None
+    }
+
+    pub fn remaining_popup_duration(&self) -> Option<Duration> {
+        if self.is_dnd_enabled() {
+            return None;
+        }
+        let guard = self.latest_notification.lock().ok()?;
+        let item = guard.item.as_ref()?;
+        if let Some(hovered_at) = guard.hovered_at {
+            let hover_left = MAX_HOVER_HOLD.saturating_sub(hovered_at.elapsed());
+            if !hover_left.is_zero() {
+                return Some(hover_left);
+            }
+        }
+        let left = item.timeout.saturating_sub(item.received_at.elapsed());
+        (!left.is_zero()).then_some(left)
     }
 
     pub fn set_hovered(&self, hovered: bool) {
@@ -193,7 +214,7 @@ impl NotificationStore {
         {
             let paused_duration = now
                 .saturating_duration_since(hovered_at)
-                .min(Duration::from_secs(60));
+                .min(MAX_HOVER_HOLD);
             if let Some(received_at) = item.received_at.checked_add(paused_duration) {
                 item.received_at = received_at;
             }

@@ -141,6 +141,7 @@ pub mod size {
     pub const DEVICE_PANEL: f32 = 400.0;
     pub const LAUNCHER: f32 = 600.0;
     pub const UNIFIED_LAUNCHER_BAR: f32 = 760.0;
+    pub const LAUNCHER_SEARCH_BAR: f32 = 44.0;
     pub const LAUNCHER_OFFSET: f32 = 100.0;
     pub const APPLET_HEIGHT: f32 = 440.0;
     pub const PANEL_MAX_HEIGHT: f32 = 780.0;

@@ -49,7 +49,11 @@ fn parse_battery_uevent(content: &str) -> Option<BatteryStatus> {
             values.insert(key.trim_start_matches("POWER_SUPPLY_"), value.trim());
         }
     }
-    if values.get("TYPE").copied() != Some("Battery") || values.get("PRESENT").copied() == Some("0")
+    if values.get("TYPE").copied() != Some("Battery")
+        || values.get("PRESENT").copied() == Some("0")
+        || values
+            .get("SCOPE")
+            .is_some_and(|scope| scope.eq_ignore_ascii_case("device"))
     {
         return None;
     }
@@ -94,7 +98,14 @@ fn parse_battery_uevent(content: &str) -> Option<BatteryStatus> {
 fn read_system_battery() -> Option<BatteryStatus> {
     let entries = std::fs::read_dir("/sys/class/power_supply").ok()?;
     entries.flatten().find_map(|entry| {
-        let content = std::fs::read_to_string(entry.path().join("uevent")).ok()?;
+        let path = entry.path();
+        if std::fs::read_to_string(path.join("scope"))
+            .ok()
+            .is_some_and(|scope| scope.trim().eq_ignore_ascii_case("device"))
+        {
+            return None;
+        }
+        let content = std::fs::read_to_string(path.join("uevent")).ok()?;
         parse_battery_uevent(&content)
     })
 }
@@ -268,6 +279,19 @@ mod tests {
     #[test]
     fn mains_supplies_are_not_batteries() {
         assert!(parse_battery_uevent("POWER_SUPPLY_TYPE=Mains\nPOWER_SUPPLY_ONLINE=1\n").is_none());
+    }
+
+    #[test]
+    fn device_scoped_batteries_are_ignored() {
+        let controller = "POWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_STATUS=Charging\nPOWER_SUPPLY_PRESENT=1\nPOWER_SUPPLY_CAPACITY=65\nPOWER_SUPPLY_SCOPE=Device\n";
+        assert!(parse_battery_uevent(controller).is_none());
+    }
+
+    #[test]
+    fn system_scoped_batteries_are_accepted() {
+        let content = format!("{DISCHARGING}POWER_SUPPLY_SCOPE=System\n");
+        let battery = parse_battery_uevent(&content).expect("system battery");
+        assert_eq!(battery.percentage, 75);
     }
 
     #[test]

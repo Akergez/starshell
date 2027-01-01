@@ -2,25 +2,31 @@ use gpui::{ColorExt, Context, KeyDownEvent, Render, Window, div, img, prelude::*
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use ui::components::{Button, ButtonSize, ButtonVariant, InputState};
+use ui::components::InputState;
 use ui::theme::Theme;
-use ui::tokens::{IconSize, Radius, Spacing, TextSize, size, units};
+use ui::tokens::{IconSize, Radius, Spacing, TextSize, motion, size, units};
 
 use crate::components::{render_auth_form, render_clock, render_lyrics};
 use crate::state::LockState;
 
-/// After suspend the sensor can re-register a few seconds after the wake
-/// signal, so a few short retries let the first touch after opening the lid work.
 const MAX_FINGERPRINT_RETRIES: u32 = 4;
+
+enum FingerprintEvent {
+    Status(String),
+    Finished(bool),
+}
 
 pub struct LockScreen {
     pub username: String,
     pub password_input: InputState,
     auth_failed: bool,
     is_checking: bool,
+    fingerprint_available: bool,
     fingerprint_checking: bool,
+    fingerprint_failed: bool,
     fingerprint_status: Option<String>,
     fingerprint_generation: u64,
+    fingerprint_pulse_start: Instant,
     pub focus_handle: gpui::FocusHandle,
     pub entry_start_time: Option<Instant>,
     last_track_key: String,
@@ -57,9 +63,12 @@ impl LockScreen {
             password_input: InputState::new("").with_masked(true).with_focused(true),
             auth_failed: false,
             is_checking: false,
+            fingerprint_available: false,
             fingerprint_checking: false,
+            fingerprint_failed: false,
             fingerprint_status: None,
             fingerprint_generation: 0,
+            fingerprint_pulse_start: Instant::now(),
             focus_handle,
             entry_start_time: None,
             last_track_key: String::new(),
@@ -74,9 +83,30 @@ impl LockScreen {
         screen
     }
 
-    /// fprintd cancels the capture when the sensor disappears at sleep, so the
-    /// attempt running before suspend is already dead. Watch logind's resume
-    /// signal and start a fresh one before the user touches the reader.
+    pub fn probe_fingerprint(&mut self, auto_start: bool, cx: &mut Context<Self>) {
+        let username = self.username.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        services::spawn_tokio(async move {
+            let available = services::PamService::fingerprint_available(&username).await;
+            let _ = tx.send(available);
+        });
+        cx.spawn(async move |this, cx| {
+            let available = rx.await.unwrap_or(false);
+            if !available {
+                return;
+            }
+            let _ = this.update(cx, |screen, cx| {
+                screen.fingerprint_available = true;
+                if auto_start {
+                    screen.watch_resume(cx);
+                    screen.start_fingerprint(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn watch_resume(&mut self, cx: &mut Context<Self>) {
         let mut resume_rx = services::idle::subscribe_resume();
         cx.spawn(async move |this, cx| {
@@ -86,12 +116,11 @@ impl LockScreen {
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
-                // Give libfprint a moment to re-register the sensor.
                 cx.background_executor()
                     .timer(Duration::from_millis(700))
                     .await;
                 let _ = this.update(cx, |screen, cx| {
-                    if crate::surfaces::is_locked(cx) {
+                    if screen.fingerprint_available && crate::surfaces::is_locked(cx) {
                         services::log_info!(
                             "Lock",
                             "Resume detected, restarting fingerprint authentication"
@@ -183,39 +212,44 @@ impl LockScreen {
         .detach();
     }
 
-    /// User-initiated start (button or Enter with an empty password field).
     pub fn start_fingerprint(&mut self, cx: &mut Context<Self>) {
-        if self.fingerprint_checking || self.is_checking {
+        if !self.fingerprint_available || self.fingerprint_checking || self.is_checking {
             return;
         }
         self.begin_fingerprint(cx, self.fingerprint_generation.wrapping_add(1), 0);
     }
 
-    /// Force a fresh attempt after resume, dropping the stale one from before
-    /// suspend even if it never reported back.
     pub fn restart_fingerprint(&mut self, cx: &mut Context<Self>) {
+        if !self.fingerprint_available {
+            return;
+        }
         self.fingerprint_generation = self.fingerprint_generation.wrapping_add(1);
         self.fingerprint_checking = false;
+        self.fingerprint_failed = false;
         self.fingerprint_status = None;
         self.begin_fingerprint(cx, self.fingerprint_generation, 0);
     }
 
-    /// Start a separate PAM process for fingerprint authentication. pam_fprintd
-    /// cannot run in the same stack as the password prompt, so the lock screen
-    /// relays its messages here and unlocks when the reader matches.
     fn begin_fingerprint(&mut self, cx: &mut Context<Self>, generation: u64, attempt: u32) {
-        if self.fingerprint_checking || self.is_checking || !crate::surfaces::is_locked(cx) {
+        if !self.fingerprint_available
+            || self.fingerprint_checking
+            || self.is_checking
+            || !crate::surfaces::is_locked(cx)
+        {
             return;
         }
         self.fingerprint_generation = generation;
         self.fingerprint_checking = true;
-        self.fingerprint_status = Some("Place your finger on the sensor".to_string());
+        self.fingerprint_failed = false;
+        self.fingerprint_pulse_start = Instant::now();
+        self.fingerprint_status = Some("Touch sensor to unlock".to_string());
         self.auth_failed = false;
         cx.notify();
 
         let username = self.username.clone();
         let (msg_tx, mut msg_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let (done_tx, done_rx) = tokio::sync::oneshot::channel::<bool>();
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel::<FingerprintEvent>();
 
         std::thread::spawn(move || {
             let ok = match services::PamService::authenticate_fingerprint(&username, msg_tx) {
@@ -228,7 +262,7 @@ impl LockScreen {
             let _ = done_tx.send(ok);
         });
 
-        cx.spawn(async move |this, cx| {
+        services::spawn_tokio(async move {
             let mut done_rx = Box::pin(done_rx);
             let mut messages_open = true;
             let success = tokio::time::timeout(Duration::from_secs(40), async {
@@ -237,12 +271,7 @@ impl LockScreen {
                         maybe_msg = msg_rx.recv(), if messages_open => {
                             match maybe_msg {
                                 Some(text) => {
-                                    let _ = this.update(cx, |screen, cx| {
-                                        if screen.fingerprint_generation == generation {
-                                            screen.fingerprint_status = Some(text);
-                                            cx.notify();
-                                        }
-                                    });
+                                    let _ = event_tx.send(FingerprintEvent::Status(text));
                                 }
                                 None => messages_open = false,
                             }
@@ -253,6 +282,27 @@ impl LockScreen {
             })
             .await
             .unwrap_or(false);
+            let _ = event_tx.send(FingerprintEvent::Finished(success));
+        });
+
+        cx.spawn(async move |this, cx| {
+            let mut success = false;
+            while let Some(event) = event_rx.recv().await {
+                match event {
+                    FingerprintEvent::Status(text) => {
+                        let _ = this.update(cx, |screen, cx| {
+                            if screen.fingerprint_generation == generation {
+                                screen.fingerprint_status = Some(text);
+                                cx.notify();
+                            }
+                        });
+                    }
+                    FingerprintEvent::Finished(ok) => {
+                        success = ok;
+                        break;
+                    }
+                }
+            }
 
             let _ = this.update(cx, |screen, cx| {
                 if screen.fingerprint_generation != generation {
@@ -260,30 +310,157 @@ impl LockScreen {
                 }
                 screen.fingerprint_checking = false;
                 if success {
-                    cx.defer(|cx| crate::surfaces::close_all(cx));
+                    screen.fingerprint_failed = false;
+                    cx.defer(crate::surfaces::close_all);
                 } else {
-                    let hint = screen.fingerprint_status.take().unwrap_or_else(|| {
-                        "No fingerprint match — enter your password".to_string()
-                    });
+                    screen.fingerprint_failed = true;
+                    let hint = screen
+                        .fingerprint_status
+                        .take()
+                        .filter(|text| text != "Touch sensor to unlock")
+                        .unwrap_or_else(|| "Fingerprint not recognized".to_string());
                     screen.fingerprint_status = Some(hint);
                     cx.notify();
                 }
             });
 
-            // A suspend can kill the capture; the sensor may only come back a
-            // few seconds later. Retry briefly so the first touch works.
             if !success && attempt < MAX_FINGERPRINT_RETRIES {
                 cx.background_executor()
                     .timer(Duration::from_millis(600 + 600 * u64::from(attempt)))
                     .await;
                 let _ = this.update(cx, |screen, cx| {
-                    if screen.fingerprint_generation == generation && crate::surfaces::is_locked(cx) {
+                    if screen.fingerprint_available
+                        && screen.fingerprint_generation == generation
+                        && crate::surfaces::is_locked(cx)
+                    {
                         screen.begin_fingerprint(cx, generation, attempt + 1);
                     }
                 });
             }
         })
         .detach();
+    }
+
+    fn render_fingerprint(
+        &self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let checking = self.fingerprint_checking;
+        let failed = self.fingerprint_failed && !checking;
+        let interactive = !checking && !self.is_checking;
+
+        let pulse = if checking {
+            window.request_animation_frame();
+            let elapsed = self.fingerprint_pulse_start.elapsed().as_secs_f32();
+            (elapsed * 3.0).sin() * 0.5 + 0.5
+        } else {
+            0.0
+        };
+
+        let halo_bg = if checking {
+            theme.primary().opacity(0.14 + pulse * 0.24)
+        } else {
+            gpui::transparent_black()
+        };
+
+        let button_bg = if checking {
+            theme.primary_container()
+        } else if failed {
+            theme.error_container()
+        } else {
+            theme.surface_container_high().opacity(0.88)
+        };
+
+        let button_hover = if failed {
+            theme.state_hover(theme.error_container())
+        } else {
+            theme.primary_container()
+        };
+
+        let button_pressed = if failed {
+            theme.state_pressed(theme.error_container())
+        } else {
+            theme.state_pressed(theme.primary_container())
+        };
+
+        let icon_color = if checking {
+            theme.on_primary_container()
+        } else if failed {
+            theme.on_error_container()
+        } else {
+            theme.primary()
+        };
+
+        let sensor = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(Spacing::XSmall.rems())
+            .when(failed, |wrap| wrap.rounded(Radius::XLarge.rems()))
+            .when(!failed, |wrap| wrap.rounded_full())
+            .bg(halo_bg)
+            .child(
+                div()
+                    .id("lockscreen-fingerprint")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(units(size::CONTROL_CENTER_TILE))
+                    .when(failed, |btn| btn.rounded(Radius::Large.rems()))
+                    .when(!failed, |btn| btn.rounded_full())
+                    .bg(button_bg)
+                    .transitions(|transitions| transitions.bg(motion::fast_cubic()))
+                    .when(interactive, |btn| {
+                        btn.cursor_pointer()
+                            .hover(move |style| style.bg(button_hover))
+                            .active(move |style| style.bg(button_pressed))
+                            .on_click(cx.listener(|screen, _, _, cx| {
+                                screen.start_fingerprint(cx);
+                            }))
+                    })
+                    .child(
+                        svg()
+                            .path("fingerprint.svg")
+                            .size(IconSize::XLarge.rems())
+                            .text_color(icon_color),
+                    ),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(Spacing::Small.rems())
+            .pt(Spacing::XSmall.rems())
+            .child(sensor)
+            .when_some(self.fingerprint_status.clone(), |col, status| {
+                let (pill_bg, pill_fg) = if failed {
+                    (
+                        theme.error_container().opacity(0.92),
+                        theme.on_error_container(),
+                    )
+                } else {
+                    (
+                        theme.surface_container_low().opacity(0.78),
+                        theme.text().opacity(0.92),
+                    )
+                };
+                col.child(
+                    div()
+                        .px(Spacing::Large.rems())
+                        .py(Spacing::XSmall.rems())
+                        .rounded_full()
+                        .bg(pill_bg)
+                        .font_family(theme.font_family())
+                        .text_size(TextSize::XSmall.pixels(theme.font_size))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(pill_fg)
+                        .child(status),
+                )
+            })
+            .into_any_element()
     }
 }
 
@@ -526,25 +703,8 @@ impl Render for LockScreen {
                         self.auth_failed,
                         self.is_checking,
                     ))
-                    .child(
-                        Button::new("lockscreen-fingerprint")
-                            .icon("fingerprint.svg")
-                            .label("Fingerprint")
-                            .variant(ButtonVariant::Outline)
-                            .size(ButtonSize::Sm)
-                            .disabled(self.fingerprint_checking || self.is_checking)
-                            .on_click(cx.listener(|screen, _, _, cx| {
-                                screen.start_fingerprint(cx);
-                            })),
-                    )
-                    .when_some(self.fingerprint_status.clone(), |this, status| {
-                        this.child(
-                            div()
-                                .font_family(theme.font_family())
-                                .text_size(TextSize::XSmall.pixels(theme.font_size))
-                                .text_color(theme.text().opacity(0.7))
-                                .child(status),
-                        )
+                    .when(self.fingerprint_available, |col| {
+                        col.child(self.render_fingerprint(&theme, window, cx))
                     }),
             );
 
@@ -574,7 +734,9 @@ impl Render for LockScreen {
                 match key {
                     "enter" | "return" | "numpad_enter" | "kp_enter" | "numpadenter" => {
                         if this.password_input.text().is_empty() {
-                            this.start_fingerprint(cx);
+                            if this.fingerprint_available {
+                                this.start_fingerprint(cx);
+                            }
                         } else {
                             this.submit_password(cx);
                         }

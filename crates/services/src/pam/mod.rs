@@ -5,7 +5,9 @@ use pam_sys::{
 };
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_int, c_void};
+use std::path::Path;
 use std::ptr;
+use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
 struct PamAuthData<'a> {
@@ -191,7 +193,66 @@ extern "C" fn fingerprint_pam_conversation_cb(
 
 pub struct PamService;
 
+fn has_fingerprint_pam_service() -> bool {
+    const SERVICE: &str = "fingerprint-auth";
+    Path::new(&format!("/etc/pam.d/{SERVICE}")).is_file()
+        || Path::new(&format!("/usr/lib/pam.d/{SERVICE}")).is_file()
+}
+
+async fn has_enrolled_fprintd_device(username: &str) -> bool {
+    let Some(conn) = crate::dbus_util::get_shared_system_conn().await else {
+        return false;
+    };
+    let Ok(manager) = zbus::Proxy::new(
+        &conn,
+        "net.reactivated.Fprint",
+        "/net/reactivated/Fprint/Manager",
+        "net.reactivated.Fprint.Manager",
+    )
+    .await
+    else {
+        return false;
+    };
+    let Ok(devices) = manager
+        .call::<_, _, Vec<zbus::zvariant::OwnedObjectPath>>("GetDevices", &())
+        .await
+    else {
+        return false;
+    };
+    for path in devices {
+        let Ok(device) = zbus::Proxy::new(
+            &conn,
+            "net.reactivated.Fprint",
+            path,
+            "net.reactivated.Fprint.Device",
+        )
+        .await
+        else {
+            continue;
+        };
+        if let Ok(fingers) = device
+            .call::<_, _, Vec<String>>("ListEnrolledFingers", &(username,))
+            .await
+            && !fingers.is_empty()
+        {
+            return true;
+        }
+    }
+    false
+}
+
 impl PamService {
+    pub async fn fingerprint_available(username: &str) -> bool {
+        if !has_fingerprint_pam_service() {
+            return false;
+        }
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            has_enrolled_fprintd_device(username),
+        )
+        .await
+        .unwrap_or(false)
+    }
     /// Authenticate with the fingerprint reader in a dedicated PAM process.
     /// pam_fprintd cannot share a stack with pam_unix — the PAM stack is
     /// serialised, so a biometric method always needs its own conversation.

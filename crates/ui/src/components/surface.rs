@@ -88,3 +88,17 @@ pub fn fade_in(id: impl Into<ElementId>, content: impl IntoElement) -> impl Into
         },
     )
 }
+
+pub fn fade_out(id: impl Into<ElementId>, content: impl IntoElement) -> impl IntoElement {
+    let offset = Spacing::Medium.value();
+    div().w_full().child(content).with_animation(
+        id,
+        Animation::new(motion::FAST).with_easing(motion::ease_out_cubic),
+        move |element, progress| {
+            element
+                .opacity(1.0 - progress)
+                .relative()
+                .top(units(-offset * progress))
+        },
+    )
+}

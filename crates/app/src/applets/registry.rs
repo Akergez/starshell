@@ -80,29 +80,29 @@ impl LauncherPillContext<'_> {
     ) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
         let base = if self.active {
-            theme.primary_container()
+            theme.primary()
         } else {
-            theme.surface_container_low()
+            gpui::transparent_black()
         };
         let hover = if self.active {
-            theme.state_hover(base)
+            mix(theme.primary(), theme.on_primary(), 0.08)
         } else {
             theme.state_hover(theme.surface_container_high())
         };
         let pressed = if self.active {
-            theme.state_pressed(base)
+            mix(theme.primary(), theme.on_primary(), 0.16)
         } else {
             theme.state_pressed(theme.surface_container_high())
         };
         let foreground = if self.active {
-            theme.on_primary_container()
+            theme.on_primary()
         } else {
             theme.text()
         };
         let border = if self.focused {
             theme.primary()
         } else {
-            theme.outline_variant()
+            gpui::transparent_black()
         };
         let on_select = self.on_select.clone();
         div()
@@ -117,7 +117,7 @@ impl LauncherPillContext<'_> {
             .px(Spacing::Medium.rems())
             .rounded_full()
             .bg(base)
-            .border_1()
+            .border_2()
             .border_color(border)
             .text_color(foreground)
             .text_size(TextSize::Small.pixels(theme.font_size))
@@ -141,7 +141,7 @@ impl LauncherPillContext<'_> {
 
     pub fn icon_color(&self) -> Hsla {
         if self.active {
-            self.theme.on_primary_container()
+            self.theme.on_primary()
         } else {
             self.theme.text_muted()
         }
@@ -407,7 +407,7 @@ impl ShellApplet for WorkspacesApplet {
         let border = if ctx.focused {
             theme.primary()
         } else {
-            theme.outline_variant()
+            gpui::transparent_black()
         };
         Some(
             div()
@@ -419,8 +419,8 @@ impl ShellApplet for WorkspacesApplet {
                 .h(units(size::CONTROL))
                 .px(Spacing::XSmall.rems())
                 .rounded_full()
-                .bg(theme.surface_container_low())
-                .border_1()
+                .bg(theme.surface_container_high())
+                .border_2()
                 .border_color(border)
                 .children(render_workspaces_items(
                     "launcher-workspace",
@@ -470,24 +470,34 @@ impl ShellApplet for MediaAppletDef {
         } else {
             format!("{} — {}", player.title, player.artist)
         };
-        Some(ctx.applet_chip(
-            AppletKind::Media,
-            Chip::new("bar-media")
-                .icon(if player.is_playing {
-                    "music.svg"
-                } else {
-                    "pause.svg"
-                })
-                .label(title)
-                .max_width(240.0),
-        ))
+        Some(
+            ctx.applet_chip(
+                AppletKind::Media,
+                Chip::new("bar-media")
+                    .icon(if player.is_playing {
+                        "music.svg"
+                    } else {
+                        "pause.svg"
+                    })
+                    .label(title)
+                    .max_width(240.0),
+            ),
+        )
     }
 
     fn render_launcher_pill(&self, ctx: &LauncherPillContext<'_>, _cx: &App) -> Option<AnyElement> {
         let player = ctx.snapshot.player()?;
+        let icon_color = if ctx.active {
+            ctx.theme.on_primary()
+        } else {
+            ctx.theme.primary()
+        };
         Some(
             ctx.floating_pill("launcher-pill-media", BarModule::Media)
-                .max_w(units(180.0))
+                .when(!ctx.active, |pill| {
+                    pill.bg(ctx.theme.surface_container_high())
+                })
+                .max_w(units(148.0))
                 .child(
                     svg()
                         .path(if player.is_playing {
@@ -497,7 +507,7 @@ impl ShellApplet for MediaAppletDef {
                         })
                         .flex_shrink_0()
                         .size(IconSize::Small.rems())
-                        .text_color(ctx.icon_color()),
+                        .text_color(icon_color),
                 )
                 .child(div().min_w_0().truncate().child(player.title.clone()))
                 .into_any_element(),
@@ -530,8 +540,7 @@ impl ShellApplet for ClockAppletDef {
     fn render_bar(&self, ctx: &BarContext<'_>, _cx: &App) -> Option<AnyElement> {
         Some(ctx.applet_chip(
             AppletKind::Calendar,
-            Chip::new("bar-clock")
-                .label(format!("{}  {}", ctx.snapshot.date, ctx.snapshot.time)),
+            Chip::new("bar-clock").label(format!("{}  {}", ctx.snapshot.date, ctx.snapshot.time)),
         ))
     }
 
@@ -633,37 +642,44 @@ impl ShellApplet for TrayAppletDef {
         }
         Some(
             ctx.floating_pill("launcher-pill-tray", BarModule::Tray)
-                .px(Spacing::Medium.rems())
+                .when(!ctx.active, |pill| pill.bg(theme.surface_container_high()))
+                .px(Spacing::Small.rems())
                 .gap(Spacing::XSmall.rems())
-                .children(ctx.snapshot.tray.iter().take(4).enumerate().map(|(idx, item)| {
-                    let image = item
-                        .icon_file_path
-                        .clone()
-                        .map(PathBuf::from)
-                        .or_else(|| services::icons::resolve_icon_name(&item.icon_name));
-                    div()
-                        .id(ElementId::named_usize("launcher-tray-icon", idx))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(units(22.0))
-                        .rounded_full()
-                        .bg(if ctx.active {
-                            theme.primary_container()
-                        } else {
-                            theme.surface_container_high()
-                        })
-                        .child(match image {
-                            Some(path) => img(path)
-                                .size(IconSize::Small.rems())
-                                .into_any_element(),
-                            None => svg()
-                                .path("package.svg")
-                                .size(IconSize::XSmall.rems())
-                                .text_color(icon_color)
-                                .into_any_element(),
-                        })
-                }))
+                .children(
+                    ctx.snapshot
+                        .tray
+                        .iter()
+                        .take(4)
+                        .enumerate()
+                        .map(|(idx, item)| {
+                            let image =
+                                item.icon_file_path.clone().map(PathBuf::from).or_else(|| {
+                                    services::icons::resolve_icon_name(&item.icon_name)
+                                });
+                            div()
+                                .id(ElementId::named_usize("launcher-tray-icon", idx))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(units(22.0))
+                                .rounded_full()
+                                .bg(if ctx.active {
+                                    theme.primary_container()
+                                } else {
+                                    theme.surface_container_highest()
+                                })
+                                .child(match image {
+                                    Some(path) => {
+                                        img(path).size(IconSize::Small.rems()).into_any_element()
+                                    }
+                                    None => svg()
+                                        .path("package.svg")
+                                        .size(IconSize::XSmall.rems())
+                                        .text_color(icon_color)
+                                        .into_any_element(),
+                                })
+                        }),
+                )
                 .into_any_element(),
         )
     }
@@ -972,6 +988,7 @@ impl ShellApplet for KeyboardLayoutApplet {
         let layout = ctx.snapshot.keyboard_layout.clone()?;
         Some(
             ctx.floating_pill("launcher-pill-keyboard-layout", BarModule::KeyboardLayout)
+                .bg(ctx.theme.surface_container_high())
                 .px(Spacing::Medium.rems())
                 .child(layout)
                 .into_any_element(),
@@ -1036,12 +1053,14 @@ impl ShellApplet for AudioAppletDef {
 
     fn render_bar(&self, ctx: &BarContext<'_>, _cx: &App) -> Option<AnyElement> {
         let audio = &ctx.snapshot.audio;
-        Some(ctx.applet_chip(
-            AppletKind::Audio,
-            Chip::new("bar-audio")
-                .icon(volume_icon(audio.volume, audio.is_muted))
-                .when(audio.is_muted, |chip| chip.icon_color(ctx.theme.error())),
-        ))
+        Some(
+            ctx.applet_chip(
+                AppletKind::Audio,
+                Chip::new("bar-audio")
+                    .icon(volume_icon(audio.volume, audio.is_muted))
+                    .when(audio.is_muted, |chip| chip.icon_color(ctx.theme.error())),
+            ),
+        )
     }
 
     fn render_launcher_pill(&self, ctx: &LauncherPillContext<'_>, _cx: &App) -> Option<AnyElement> {
@@ -1158,21 +1177,19 @@ impl ShellApplet for ControlCenterAppletDef {
             .bg(base)
             .text_color(foreground)
             .gap(Spacing::Small.rems())
-            .children(
-                control_center_icons(ctx.snapshot, theme)
-                    .into_iter()
-                    .map(|(icon, color)| {
-                        svg()
-                            .path(icon)
-                            .flex_shrink_0()
-                            .size(IconSize::Small.rems())
-                            .text_color(if selected {
-                                theme.on_primary_container()
-                            } else {
-                                color
-                            })
-                    }),
-            );
+            .children(control_center_icons(ctx.snapshot, theme).into_iter().map(
+                |(icon, color)| {
+                    svg()
+                        .path(icon)
+                        .flex_shrink_0()
+                        .size(IconSize::Small.rems())
+                        .text_color(if selected {
+                            theme.on_primary_container()
+                        } else {
+                            color
+                        })
+                },
+            ));
         if let Some(battery) = ctx.snapshot.battery {
             let color = battery_color(&battery, theme, selected);
             chip = chip
@@ -1198,24 +1215,27 @@ impl ShellApplet for ControlCenterAppletDef {
         let theme = ctx.theme;
         let mut pill = ctx
             .floating_pill("launcher-pill-control-center", BarModule::ControlCenter)
+            .when(!ctx.active, |pill| pill.bg(theme.surface_container_high()))
             .gap(Spacing::Small.rems())
-            .children(
-                control_center_icons(ctx.snapshot, theme)
-                    .into_iter()
-                    .map(|(icon, color)| {
-                        svg()
-                            .path(icon)
-                            .flex_shrink_0()
-                            .size(IconSize::Small.rems())
-                            .text_color(if ctx.active {
-                                theme.on_primary_container()
-                            } else {
-                                color
-                            })
-                    }),
-            );
+            .children(control_center_icons(ctx.snapshot, theme).into_iter().map(
+                |(icon, color)| {
+                    svg()
+                        .path(icon)
+                        .flex_shrink_0()
+                        .size(IconSize::Small.rems())
+                        .text_color(if ctx.active {
+                            theme.on_primary()
+                        } else {
+                            color
+                        })
+                },
+            ));
         if let Some(battery) = ctx.snapshot.battery {
-            let color = battery_color(&battery, theme, ctx.active);
+            let color = if ctx.active {
+                theme.on_primary()
+            } else {
+                battery_color(&battery, theme, false)
+            };
             pill = pill
                 .child(
                     svg()
@@ -1309,7 +1329,11 @@ impl ShellApplet for WindowControlsAppletDef {
         )
     }
 
-    fn render_launcher_pill(&self, _ctx: &LauncherPillContext<'_>, _cx: &App) -> Option<AnyElement> {
+    fn render_launcher_pill(
+        &self,
+        _ctx: &LauncherPillContext<'_>,
+        _cx: &App,
+    ) -> Option<AnyElement> {
         None
     }
 
@@ -1331,10 +1355,25 @@ mod tests {
 
     #[test]
     fn inline_and_gui_applets_are_strictly_distinguished() {
-        assert!(matches!(applet(BarModule::Workspaces).gui(), AppletGui::Inline));
-        assert!(matches!(applet(BarModule::KeyboardLayout).gui(), AppletGui::Inline));
-        assert!(matches!(applet(BarModule::Launcher).gui(), AppletGui::View { .. }));
-        assert!(matches!(applet(BarModule::ControlCenter).gui(), AppletGui::View { .. }));
-        assert!(matches!(applet(BarModule::Tray).gui(), AppletGui::View { .. }));
+        assert!(matches!(
+            applet(BarModule::Workspaces).gui(),
+            AppletGui::Inline
+        ));
+        assert!(matches!(
+            applet(BarModule::KeyboardLayout).gui(),
+            AppletGui::Inline
+        ));
+        assert!(matches!(
+            applet(BarModule::Launcher).gui(),
+            AppletGui::View { .. }
+        ));
+        assert!(matches!(
+            applet(BarModule::ControlCenter).gui(),
+            AppletGui::View { .. }
+        ));
+        assert!(matches!(
+            applet(BarModule::Tray).gui(),
+            AppletGui::View { .. }
+        ));
     }
 }

@@ -18,7 +18,7 @@ pub use select::{Select, SelectItem};
 pub use slider::Slider;
 pub use slider_row::SliderRow;
 pub use surface::{
-    caption, card, divider, fade_in, panel, reveal, section_label, vertical_divider,
+    caption, card, divider, fade_in, fade_out, panel, reveal, section_label, vertical_divider,
 };
 pub use switch::Switch;
 pub use tile::Tile;

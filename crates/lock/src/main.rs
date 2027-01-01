@@ -3,6 +3,8 @@ mod state;
 mod surfaces;
 mod view;
 
+use std::ffi::OsString;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -126,6 +128,30 @@ async fn run_daemon(args: Vec<String>) {
     }
 }
 
+fn strip_deleted_suffix(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_suffix(" (deleted)") {
+        Some(stripped) => PathBuf::from(stripped),
+        None => path,
+    }
+}
+
+fn resolve_lock_binary() -> std::io::Result<OsString> {
+    if let Ok(exe) = std::env::current_exe() {
+        if exe.exists() {
+            return Ok(exe.into_os_string());
+        }
+        let cleaned = strip_deleted_suffix(exe);
+        if cleaned.exists() {
+            return Ok(cleaned.into_os_string());
+        }
+    }
+    if let Some(arg0) = std::env::args_os().next() {
+        return Ok(arg0);
+    }
+    std::env::current_exe().map(PathBuf::into_os_string)
+}
+
 fn spawn_lock_session(session_active: Arc<AtomicBool>) {
     if session_active.swap(true, Ordering::AcqRel) {
         services::log_info!("Lock", "Lock requested while session is already locked");
@@ -134,7 +160,7 @@ fn spawn_lock_session(session_active: Arc<AtomicBool>) {
     }
 
     tokio::spawn(async move {
-        let exe = match std::env::current_exe() {
+        let exe = match resolve_lock_binary() {
             Ok(path) => path,
             Err(error) => {
                 services::log_error!("Lock", "Failed to resolve starshell-lock binary: {error}");
@@ -230,4 +256,20 @@ COMMANDS:
     quit                Stop the running daemon
     help, --help, -h    Print this help message"#
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_deleted_suffix_recovers_replaced_binary_path() {
+        let deleted = PathBuf::from("/var/home/akergez/.local/bin/starshell-lock (deleted)");
+        assert_eq!(
+            strip_deleted_suffix(deleted),
+            PathBuf::from("/var/home/akergez/.local/bin/starshell-lock")
+        );
+        let normal = PathBuf::from("/usr/bin/starshell-lock");
+        assert_eq!(strip_deleted_suffix(normal.clone()), normal);
+    }
 }
